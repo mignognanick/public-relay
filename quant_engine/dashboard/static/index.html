@@ -5,9 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Quant Engine</title>
     <link rel="stylesheet" href="/static/style.css" />
+    <link rel="stylesheet" href="/static/terminal.css" />
     <script src="/static/app.js" defer></script>
     <script src="/static/research.js" defer></script>
     <script src="/static/alpha.js" defer></script>
+      <script src="/static/vendor/lightweight-charts.js" defer></script>
+    <script src="/static/terminal.js" defer></script>
+    <script src="/static/charts.js" defer></script>
   </head>
   <body>
     <div id="login">
@@ -54,14 +58,13 @@
             <h1 id="page-title">Overview</h1>
           </div>
           <div class="header-actions">
-            <span id="version" class="badge"></span
+            <button id="theme-toggle" class="secondary" aria-label="Switch to light mode">◐ Theme</button><span id="version" class="badge"></span
             ><button id="refresh" class="secondary">Refresh</button
             ><button id="logout" class="secondary">Sign out</button>
           </div>
         </header>
         <div class="notice">
-          Configuration workspace · No worker connected · Controls do not affect
-          the existing relay
+          Paper workspace · Worker disconnected · No brokerage execution
         </div>
         <div id="message" role="status" aria-live="polite"></div>
         <section id="content"></section>
@@ -71,5 +74,7 @@
         </footer>
       </main>
     </div>
+  <dialog id="review-dialog" aria-label="Recommendation review"></dialog>
+    <dialog id="chart-dialog" aria-label="Financial chart and replay"></dialog>
   </body>
 </html>

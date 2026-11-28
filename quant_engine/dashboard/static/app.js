@@ -117,6 +117,7 @@ async function refresh() {
       ],
     };
   }
+  if (typeof loadTerminal === "function") await loadTerminal();
   render();
 }
 async function change(action, target, values, why) {
@@ -148,6 +149,7 @@ function signOut() {
   history = [];
   accounts = { execution_active: false, accounts: [] };
   clearResearch();
+  if (typeof clearTerminal === "function") clearTerminal();
   if (typeof clearAlpha === "function") clearAlpha();
   $("content").replaceChildren();
   $("workspace").hidden = true;
@@ -174,7 +176,7 @@ function accountCard(account) {
     ? positions
         .map(
           (row) =>
-            `<tr><td>${escapeHTML(row.symbol || "—")}</td><td>${escapeHTML(row.qty || "—")}</td><td>${safeMoney(row.market_value)}</td><td>${row.unrealized_pl != null && row.unrealized_pl !== "" ? safeMoney(row.unrealized_pl) : "—"}</td></tr>`,
+            `<tr><td>${escapeHTML(row.symbol || "—")}</td><td>${escapeHTML(row.qty || "—")}</td><td>${safeMoney(row.market_value)}</td><td>${row.unrealized_pl != null && row.unrealized_pl !== "" ? safeMoney(row.unrealized_pl) : "—"}</td><td><button class="secondary" data-chart-symbol="${escapeHTML(row.symbol || "SPY")}">View Chart</button></td></tr>`,
         )
         .join("")
     : '<tr><td colspan="4">No positions</td></tr>';
@@ -183,17 +185,17 @@ function accountCard(account) {
         .slice(0, 20)
         .map(
           (row) =>
-            `<tr><td>${escapeHTML(row.submitted_at ? new Date(row.submitted_at).toLocaleString() : "—")}</td><td>${escapeHTML(row.symbol || "—")}</td><td>${escapeHTML([row.side, row.qty, row.type].filter(Boolean).join(" "))}</td><td>${escapeHTML(row.status || "—")}</td></tr>`,
+            `<tr><td>${escapeHTML(row.submitted_at ? new Date(row.submitted_at).toLocaleString() : "—")}</td><td>${escapeHTML(row.symbol || "—")}</td><td>${escapeHTML([row.side, row.qty, row.type].filter(Boolean).join(" "))}</td><td>${escapeHTML(row.status || "—")}</td><td><button class="secondary" data-chart-symbol="${escapeHTML(row.symbol || "SPY")}">View Chart</button></td></tr>`,
         )
         .join("")
     : "";
   const orderTable =
     account && account.id === "alpaca_paper"
-      ? `<div class="table-wrap"><table><thead><tr><th>When</th><th>Symbol</th><th>Order</th><th>Status</th></tr></thead><tbody>${orderRows || '<tr><td colspan="4">No recent orders</td></tr>'}</tbody></table></div>`
+      ? `<div class="table-wrap"><table><thead><tr><th>When</th><th>Symbol</th><th>Order</th><th>Status</th><th>Chart</th></tr></thead><tbody>${orderRows || '<tr><td colspan="4">No recent orders</td></tr>'}</tbody></table></div>`
       : "";
   return `<div class="card"><div class="row"><h2>${escapeHTML((account && account.name) || "Account")}</h2><span class="badge">${connected ? "Connected · read only" : "Not connected"}</span></div><p><small>${status}. This dashboard cannot place or cancel orders.</small></p>${
     connected
-      ? `<div class="row"><span>Equity</span><strong>${safeMoney(balances.equity)}</strong></div><div class="row"><span>Cash</span><strong>${safeMoney(balances.cash)}</strong></div><div class="row"><span>Buying power</span><strong>${safeMoney(balances.buying_power)}</strong></div><div class="table-wrap"><table><thead><tr><th>Symbol</th><th>Qty</th><th>Market value</th><th>Unrealized P/L</th></tr></thead><tbody>${rows}</tbody></table></div>${orderTable}`
+      ? `<div class="row"><span>Equity</span><strong>${safeMoney(balances.equity)}</strong></div><div class="row"><span>Cash</span><strong>${safeMoney(balances.cash)}</strong></div><div class="row"><span>Buying power</span><strong>${safeMoney(balances.buying_power)}</strong></div><div class="table-wrap"><table><thead><tr><th>Symbol</th><th>Qty</th><th>Market value</th><th>Unrealized P/L</th><th>Chart</th></tr></thead><tbody>${rows}</tbody></table></div>${orderTable}`
       : "<p>Connect this account by adding its read-only credentials to the dashboard environment.</p>"
   }</div>`;
 }
@@ -244,6 +246,8 @@ function tax() {
   return `<div class="notice">Federal planning illustration · User-stated carryforward is unverified · No tax lots, sale recommendations, state taxes or wash-sale analysis</div><div class="grid">${metric("Starting carryforward", money(t.carryforward), "User stated · unverified; character/year unknown")}${metric("Scenario gains offset", money(p.gains_offset), "Hypothetical net capital gains")}${metric("Next carryforward", money(p.illustrative_next_carryforward), "Illustration only, not a tax return figure")}</div><div class="grid two"><div class="card"><h2>Explore a scenario</h2><form data-action="tax">${label("Unverified federal carryforward ($)", `<input name="carryforward" type="number" min="0" max="1000000000" step=".01" required value="${t.carryforward}">`)}${label("Hypothetical net short-term gains / losses ($)", `<input name="short_term_net" type="number" step=".01" required value="${t.short_term_net}">`)}${label("Hypothetical net long-term gains / losses ($)", `<input name="long_term_net" type="number" step=".01" required value="${t.long_term_net}">`)}${label("Filing status assumption", `<select name="filing">${options(["other", "married_filing_separately"], t.filing)}</select>`)}<label><input type="checkbox" name="sufficient_income" ${t.sufficient_income ? "checked" : ""}>Assume sufficient taxable income for the ordinary-income deduction</label>${reason()}<button>Save and calculate scenario</button></form></div><div class="card"><h2>Illustrative federal netting</h2><div class="table-wrap"><table><tr><td>Net gains after carryforward</td><td>${money(p.remaining_net_gains)}</td></tr><tr><td>Losses before deduction</td><td>${money(p.losses_before_deduction)}</td></tr><tr><td>Assumed ordinary-income deduction</td><td>${money(p.illustrative_deduction)}</td></tr><tr><td>Illustrative next carryforward</td><td>${money(p.illustrative_next_carryforward)}</td></tr></table></div><p>Assumes all scenario losses are deductible. The $35,000 has not been verified against a return or split into short- and long-term carryforwards. This simplified total does not determine tax liability.</p><p>Actual carryforward calculations depend on the IRS worksheet, income and loss character. State rules, wash sales, special-rate gains, options adjustments and transactions in other accounts are excluded.</p><a href="https://www.irs.gov/taxtopics/tc409" target="_blank" rel="noopener noreferrer">IRS capital gains and losses →</a></div></div>`;
 }
 function render() {
+  if (!data) return;
+  if (typeof terminalRender === "function") { terminalRender(); return; }
   $("page-title").textContent = sections[page];
   $("version").textContent = "Saved v" + data.version;
   $("nav").innerHTML = Object.entries(sections)
@@ -280,7 +284,7 @@ document.addEventListener("click", (event) => {
 });
 $("content").addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (event.target.dataset.research || event.target.dataset.alpha) return;
+  if (event.target.dataset.research || event.target.dataset.alpha || event.target.dataset.terminal) return;
   const form = event.target,
     fields = Object.fromEntries(new FormData(form)),
     action = form.dataset.action;
