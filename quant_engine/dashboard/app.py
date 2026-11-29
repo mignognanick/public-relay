@@ -16,6 +16,7 @@ from quant_engine.backtesting.api import router as research_router
 from quant_engine.dashboard.alpha_api import router as alpha_router
 from quant_engine.terminal.api import router as terminal_router
 from quant_engine.shadow.api import router as shadow_router
+from quant_engine.research_queue.api import router as queue_router
 from quant_engine.dashboard.domain import Command, transition, view
 from quant_engine.brokers.readonly import accounts_snapshot
 from quant_engine.dashboard.store import Conflict, SQLiteStore, SupabaseStore, Unavailable
@@ -153,6 +154,7 @@ def create_app(store=None, env=None, client=None, brokers_client=None, history_c
     app.include_router(terminal_router(database, identity, config, run_research, history_client))
     app.include_router(alpha_router(database, identity))
     app.include_router(shadow_router(database, identity, config, history_client, cio_client))
+    app.include_router(queue_router(database, identity, config, history_client, cio_client))
 
     app.mount('/static', StaticFiles(directory=STATIC), name='static')
     return app

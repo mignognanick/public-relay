@@ -414,6 +414,70 @@ console.log(
   "Shadow migration: immutable claims/results, duplicate prevention and owner isolation passed.",
 );
 
+await db.exec("reset role");
+await db.exec(
+  readFileSync(
+    "supabase/migrations/20261129203534_automated_research_queue.sql",
+    "utf8",
+  ),
+);
+await db.exec(
+  `set role authenticated; set request.jwt.claim.sub='${owner}'; set request.jwt.claims='{}';`,
+);
+for (const id of ["pending-job", "finished-job"]) {
+  await db.query("select qe_terminal_commit(null,null,$1,$2)", [
+    "Test queue",
+    JSON.stringify([
+      { kind: "research_job", id, payload: { text: "test idea" } },
+    ]),
+  ]);
+}
+await db.query("select qe_terminal_commit(null,null,$1,$2)", [
+  "Finish queue",
+  JSON.stringify([
+    {
+      kind: "research_job_result",
+      id: "finished-job",
+      payload: { status: "completed" },
+    },
+  ]),
+]);
+assert.deepEqual(
+  (await db.query("select id from qe_research_pending()")).rows.map(
+    (r) => r.id,
+  ),
+  ["pending-job"],
+);
+await assert.rejects(
+  () =>
+    db.exec(
+      "update qe_terminal_records set payload='{}' where kind='research_job'",
+    ),
+  /permission denied/i,
+);
+await db.exec(
+  "set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002'",
+);
+assert.equal(
+  (await db.query("select * from qe_research_pending()")).rows.length,
+  0,
+);
+await db.exec(
+  `set request.jwt.claim.sub='${owner}'; set request.jwt.claims='{"is_anonymous":true}';`,
+);
+assert.equal(
+  (await db.query("select * from qe_research_pending()")).rows.length,
+  0,
+);
+await db.exec("reset role; set role anon");
+await assert.rejects(
+  () => db.query("select * from qe_research_pending()"),
+  /permission denied/i,
+);
+console.log(
+  "Research queue migration: pending jobs, owner isolation, immutable records and anonymous denial passed.",
+);
+
 await db.close();
 console.log(
   "Migration: ownership, RLS, append-only audit, version conflicts, anonymous denial and PAPER constraint passed.",

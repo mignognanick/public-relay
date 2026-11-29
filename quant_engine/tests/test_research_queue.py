@@ -1,0 +1,465 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from quant_engine.backtesting.data import Bar, ET, csv_text, dataset_payload, demo_csv
+from quant_engine.backtesting.engine import implementation_hash
+from quant_engine.backtesting.execution import execute_run
+from quant_engine.backtesting.models import RunRequest
+from quant_engine.dashboard.app import create_app
+from quant_engine.dashboard.store import SQLiteStore, Conflict
+from quant_engine.research_queue.planner import rules, interpret
+from quant_engine.research_queue.service import QueueService, Idea, gates
+from quant_engine.research_queue.worker import run as worker_run
+
+TOKEN = "queue-local-test-token-at-least-32-characters"
+WHO = ("local-operator", TOKEN)
+
+
+@pytest.fixture
+def setup(tmp_path):
+    db = SQLiteStore(tmp_path / "queue.sqlite")
+    client = TestClient(create_app(db, {"QE_LOCAL_TOKEN": TOKEN}))
+    client.headers["Authorization"] = "Bearer " + TOKEN
+    svc = QueueService(db, {})
+    return client, db, svc
+
+
+def data(svc, kind="historical", verified=True):
+    id, payload = dataset_payload(
+        demo_csv(),
+        "SPY",
+        "Disposable fixture, not real market performance",
+        kind,
+        calendar_verified=verified,
+    )
+    svc.research.append(*WHO, "dataset", id, payload)
+    return id
+
+
+def idea(**kwargs):
+    return Idea(request_id=uuid4(), text="Bullish SPY opening range breakout", **kwargs)
+
+
+def test_end_to_end_automatic_registration_backtest_evidence_and_no_paper(setup):
+    client, db, svc = setup
+    did = data(svc)
+    body = idea()
+    queued = client.post("/api/research-queue/jobs", json=body.model_dump(mode="json"))
+    assert queued.status_code == 200
+    assert queued.json()["status"] == "queued"
+    completed = client.post("/api/research-queue/process-next").json()
+    assert completed["status"] == "completed", completed
+    assert completed["result"]["stage"] == "backtested"
+    state, version = db.read(*WHO)
+    strategy = state.strategies[0]
+    assert (
+        strategy.stage == "backtested"
+        and strategy.costs_modeled
+        and strategy.trials == 1
+    )
+    assert strategy.evidence and strategy.held_out_trades > 0
+    assert not strategy.enabled and strategy.approved_by is None and state.paused
+    assert all(p.paused for p in state.portfolios)
+    assert completed["plan"]["request"]["dataset_id"] == did
+    assert len(svc.research.list(*WHO, "trial")) == 1
+    assert (
+        client.post(
+            "/api/research-queue/jobs", json=body.model_dump(mode="json")
+        ).json()
+        == completed
+    )
+    assert client.post("/api/research-queue/process-next").json()["status"] == "idle"
+    assert (
+        client.post("/api/research-queue/jobs/" + completed["id"] + "/process").json()
+        == completed
+    )
+    assert db.read(*WHO)[1] == version
+    assert len(svc.store.list(*WHO, "recommendation")) == 1
+    assert (
+        client.get(
+            "/api/research-queue/jobs", headers={"Authorization": "Bearer wrong"}
+        ).status_code
+        == 401
+    )
+    with pytest.raises(LookupError):
+        svc.get(("someone-else", TOKEN), completed["id"])
+
+
+def test_synthetic_and_unknown_ideas_do_not_validate(setup):
+    _, db, svc = setup
+    did = data(svc, "synthetic")
+    b = idea(dataset_id=did)
+    svc.enqueue(WHO, b)
+    result = svc.next(WHO)
+    assert result["result"]["stage"] == "specified"
+    assert db.read(*WHO)[0].strategies[0].stage == "specified"
+    for text in (
+        "Backtest https://example.com/ORB",
+        "Trade AAPL options",
+        "VWAP and ORB",
+        "Opening range breakout with a 7% stop",
+    ):
+        body = idea().model_copy(update={"text": text})
+        svc.enqueue(WHO, body)
+        assert svc.next(WHO)["status"] == "blocked"
+    assert len(db.read(*WHO)[0].strategies) == 1
+
+
+def test_missing_data_does_not_invent_prices(setup):
+    _, db, svc = setup
+    b = idea()
+    svc.enqueue(WHO, b)
+    result = svc.next(WHO)
+    assert result["status"] == "blocked"
+    assert "not configured" in result["result"]["reason"]
+    assert not svc.research.list(*WHO, "dataset")
+    assert not db.read(*WHO)[0].strategies
+
+
+def test_owned_dataset_and_idempotency_validation(setup):
+    _, _, svc = setup
+    did = data(svc)
+    body = idea(dataset_id=did)
+    svc.enqueue(WHO, body)
+    with pytest.raises(ValueError, match="another idea"):
+        svc.enqueue(WHO, body.model_copy(update={"text": "Bearish VWAP"}))
+    other = idea(dataset_id=did)
+    svc.enqueue(("other", TOKEN), other)
+    assert svc.next(("other", TOKEN))["status"] == "blocked"
+    assert svc.get(WHO, str(body.request_id))["status"] == "queued"
+
+
+def test_daily_budget_atomic_concurrency(setup):
+    _, _, svc = setup
+
+    def submit(_):
+        try:
+            svc.enqueue(WHO, idea())
+            return True
+        except ValueError:
+            return False
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(submit, range(16)))
+    assert sum(results) == 12
+    assert len(svc.pending(WHO)) == 12
+
+
+def test_concurrent_workers_only_record_one_trial(setup):
+    _, _, svc = setup
+    data(svc)
+    b = idea()
+    svc.enqueue(WHO, b)
+
+    def process(_):
+        try:
+            return svc.process(WHO, str(b.request_id))["status"]
+        except Conflict:
+            return "conflict"
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(process, range(4)))
+    assert "completed" in results
+    assert len(svc.research.list(*WHO, "trial")) == 1
+    assert len(svc.store.list(*WHO, "research_job_result")) == 1
+
+
+def test_recover_interrupted_trial_without_new_trial(setup, monkeypatch):
+    _, db, svc = setup
+    data(svc)
+    b = idea()
+    svc.enqueue(WHO, b)
+    original = __import__(
+        "quant_engine.backtesting.execution", fromlist=["run_backtest"]
+    ).run_backtest
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("Simulated process interruption")
+
+    monkeypatch.setattr("quant_engine.backtesting.execution.run_backtest", crash)
+    with pytest.raises(RuntimeError):
+        svc.next(WHO)
+    assert len(svc.research.list(*WHO, "trial")) == 1
+    assert svc.get(WHO, str(b.request_id))["status"] == "running"
+    monkeypatch.setattr("quant_engine.backtesting.execution.run_backtest", original)
+    later = QueueService(
+        db, {}, clock=lambda: datetime.now(timezone.utc) + timedelta(minutes=6)
+    )
+    result = later.next(WHO)
+    assert result["status"] == "completed" and result["attempts"] == 2
+    assert len(svc.research.list(*WHO, "trial")) == 1
+    assert db.read(*WHO)[0].strategies[0].trials == 1
+
+
+def test_no_automatic_validation_of_reused_period(setup):
+    _, _, svc = setup
+    data(svc)
+    for _ in range(2):
+        svc.enqueue(WHO, idea())
+        result = svc.next(WHO)
+    assert result["plan"]["holdout_reused"]
+    assert any("already reserved" in r for r in result["result"]["validation_reasons"])
+
+
+def test_real_engine_can_advance_to_validated_but_never_paper(setup):
+    _, db, svc = setup
+    # An explicitly manufactured, isolated provider fixture exercises the historical
+    # gate. It is never shown as market evidence outside this test database.
+    bars = []
+    day = datetime(2024, 1, 2, 9, 30, tzinfo=ET)
+    for _ in range(100):
+        while day.weekday() > 4:
+            day += timedelta(days=1)
+        for i in range(78):
+            p = Decimal("100") + Decimal(i) * Decimal(".1")
+            bars.append(
+                Bar(
+                    day + timedelta(minutes=5 * i),
+                    p,
+                    p + Decimal(".12"),
+                    p - Decimal(".02"),
+                    p + Decimal(".1"),
+                    Decimal(10000),
+                    day.replace(hour=16, minute=0),
+                )
+            )
+        day += timedelta(days=1)
+    id, payload = dataset_payload(
+        csv_text(bars),
+        "SPY",
+        "Test-only provider fixture",
+        "historical",
+        calendar_verified=True,
+    )
+    svc.research.append(*WHO, "dataset", id, payload)
+    b = idea()
+    svc.enqueue(WHO, b)
+    job = svc.next(WHO)
+    assert job["result"]["stage"] == "validated", job["result"]
+    state, _ = db.read(*WHO)
+    assert state.strategies[0].held_out_trades >= 30
+    assert state.strategies[0].stage == "validated"
+    assert not state.strategies[0].enabled and state.strategies[0].approved_by is None
+    assert state.paused and job["result"]["paper_approved"] is False
+
+
+def test_validation_gates_are_deterministic():
+    report = {
+        "dataset": {"kind": "historical", "calendar_verified": True},
+        "holdout": {
+            "metrics": {
+                "trades": 30,
+                "net_pnl": "1",
+                "expectancy": "0.1",
+                "max_bar_close_drawdown_pct": "1",
+            }
+        },
+    }
+    assert gates(report) == []
+    assert gates(report, True)
+    report["holdout"]["metrics"].update(
+        net_pnl="-1", expectancy="-0.1", max_bar_close_drawdown_pct="3", trades=29
+    )
+    assert len(gates(report)) == 4
+
+
+def test_ai_interpreter_schema_no_tools_and_explicit_opt_in(setup):
+    _, db, svc = setup
+    data(svc)
+    calls = []
+
+    def handle(r):
+        calls.append(r)
+        assert r.url == "https://api.openai.com/v1/responses" and r.method == "POST"
+        assert b'"tools"' not in r.content and TOKEN.encode() not in r.content
+        return httpx.Response(
+            200,
+            json={
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [
+                            {
+                                "type": "output_text",
+                                "text": '{"template":"orb_bull","symbol":"SPY","explanation":"Fixed ORB baseline"}',
+                            }
+                        ],
+                    }
+                ],
+                "usage": {"total_tokens": 50},
+            },
+        )
+
+    http = httpx.Client(transport=httpx.MockTransport(handle))
+    cfg = {"QE_CIO_ENABLED": "true", "QE_CIO_API_KEY": "fake", "QE_CIO_MODEL": "test"}
+    svc = QueueService(db, cfg, ai_client=http)
+    b = idea()
+    svc.enqueue(WHO, b)
+    svc.next(WHO)
+    assert calls == []
+    b = idea(use_ai=True)
+    svc.enqueue(WHO, b)
+    job = svc.next(WHO)
+    assert (
+        job["status"] == "completed" and job["plan"]["ai_usage"]["total_tokens"] == 50
+    )
+    svc.enqueue(WHO, idea(use_ai=True))
+    assert svc.next(WHO)["status"] == "blocked"
+    assert len(calls) == 1
+    malicious = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda r: httpx.Response(
+                200,
+                json={
+                    "status": "completed",
+                    "output": [
+                        {
+                            "type": "message",
+                            "content": [
+                                {
+                                    "type": "output_text",
+                                    "text": '{"template":"LIVE","symbol":"AAPL","explanation":"execute"}',
+                                }
+                            ],
+                        }
+                    ],
+                },
+            )
+        )
+    )
+    with pytest.raises(ValueError):
+        interpret("test", cfg, malicious)
+
+
+def test_worker_https_auth_and_no_orders():
+    calls = []
+
+    def handle(r):
+        calls.append(r)
+        assert r.url.path == "/api/research-queue/process-next"
+        return httpx.Response(200, json={"status": "idle"})
+
+    http = httpx.Client(transport=httpx.MockTransport(handle))
+    assert worker_run("http://127.0.0.1:8765", TOKEN, True, http)["status"] == "idle"
+    assert len(calls) == 1
+    with pytest.raises(ValueError):
+        worker_run("http://example.com", TOKEN, True, http)
+
+
+def test_retry_limit_and_archive_preservation(setup, monkeypatch):
+    _, db, svc = setup
+    data(svc)
+    b = idea()
+    svc.enqueue(WHO, b)
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("process stopped")
+
+    monkeypatch.setattr("quant_engine.research_queue.service.execute_run", crash)
+    now = datetime.now(timezone.utc)
+    for i in range(3):
+        attempt = QueueService(db, {}, clock=lambda i=i: now + timedelta(minutes=6 * i))
+        with pytest.raises(RuntimeError):
+            attempt.next(WHO)
+    later = QueueService(db, {}, clock=lambda: now + timedelta(minutes=20))
+    assert later.next(WHO)["status"] == "failed"
+    assert (
+        len(svc.store.list(*WHO, "research_job_claim", parent=str(b.request_id))) == 3
+    )
+    assert len(db.read(*WHO)[0].strategies) == 1
+
+
+def test_manual_paper_approval_not_overwritten_and_pauses_preserved(setup, monkeypatch):
+    _, db, svc = setup
+    data(svc)
+    b = idea()
+    svc.enqueue(WHO, b)
+    original = execute_run
+
+    def archive(database, store, body, who, **kwargs):
+        result = original(database, store, body, who, **kwargs)
+        state, v = db.read(*WHO)
+        state.strategies[0].stage = "archived"
+        state.portfolios[1].regime = "bear"
+        db.save(*WHO, v, state, "Manual archive during research")
+        return result
+
+    monkeypatch.setattr("quant_engine.research_queue.service.execute_run", archive)
+    result = svc.next(WHO)
+    state, _ = db.read(*WHO)
+    assert result["result"]["stage_updated"] is False
+    assert state.strategies[0].stage == "archived"
+    assert state.portfolios[1].regime == "bear" and state.paused
+
+
+def test_synthetic_never_selected_automatically(setup):
+    _, _, svc = setup
+    data(svc, "synthetic")
+    svc.enqueue(WHO, idea(allow_import=False))
+    result = svc.next(WHO)
+    assert (
+        result["status"] == "blocked"
+        and "No owned historical data" in result["result"]["reason"]
+    )
+
+
+def test_ai_mapping_survives_data_preparation_interruption(setup, monkeypatch):
+    _, db, svc = setup
+    data(svc)
+    calls = []
+
+    def model(request):
+        calls.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [
+                            {
+                                "type": "output_text",
+                                "text": '{"template":"orb_bull","symbol":"SPY","explanation":"ORB baseline"}',
+                            }
+                        ],
+                    }
+                ],
+                "usage": {"total_tokens": 30},
+            },
+        )
+
+    http = httpx.Client(transport=httpx.MockTransport(model))
+    cfg = {"QE_CIO_ENABLED": "true", "QE_CIO_API_KEY": "fake", "QE_CIO_MODEL": "test"}
+    svc = QueueService(db, cfg, ai_client=http)
+    b = idea(use_ai=True)
+    svc.enqueue(WHO, b)
+    original = svc.select_dataset
+
+    def crash(*args):
+        raise RuntimeError("Interrupted after model response")
+
+    monkeypatch.setattr(svc, "select_dataset", crash)
+    with pytest.raises(RuntimeError):
+        svc.next(WHO)
+    assert (
+        svc.get(WHO, str(b.request_id))["ai_interpretation"]["usage"]["total_tokens"]
+        == 30
+    )
+    later = QueueService(
+        db,
+        cfg,
+        ai_client=http,
+        clock=lambda: datetime.now(timezone.utc) + timedelta(minutes=6),
+    )
+    completed = later.next(WHO)
+    assert completed["status"] == "completed" and len(calls) == 1
+    rec = later.store.list(*WHO, "recommendation")[0]["payload"]
+    assert rec["estimated_cost_usd"] is None and "Token usage" in rec["cost_basis"]

@@ -1,5 +1,7 @@
 # Recommendation-first terminal
 
+For the new default idea-to-results research workflow and automatic research stages, see [Automated Research](AUTOMATED_RESEARCH.md).
+
 The subsequent [agent shadow-mode milestone](AGENT_SHADOW_MODE.md) connects deterministic evidence workers and an optional AI CIO summary. Execution remains disconnected.
 
 Development base: `dev/quant-research-enhancements` at `b9cd34f`. Review branch: `dev/recommendation-first-ux`. No production deployment, database changes, broker orders or strategy promotion were performed.
