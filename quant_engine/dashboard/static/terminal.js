@@ -17,6 +17,7 @@ const mainSections = {
 };
 function clearTerminal() {
   terminalSession++;
+  clearTimeout(researchQueueTimer);
   terminal = {
     recommendations: [],
     agents: [],
@@ -30,13 +31,17 @@ function clearTerminal() {
 async function loadTerminal() {
   const session = terminalSession;
   try {
-    const [result, shadow, shadowRuns] = await Promise.all([
+    const [result, shadow, shadowRuns, queue] = await Promise.all([
       api("/api/terminal/overview"),
       api("/api/shadow/status"),
       api("/api/research/runs"),
+      api("/api/research-queue/jobs").catch((e) => ({
+        jobs: [],
+        error: e.message,
+      })),
     ]);
     if (session === terminalSession && accessToken)
-      terminal = { ...result, shadow, shadowRuns, error: "" };
+      terminal = { ...result, shadow, shadowRuns, queue, error: "" };
   } catch (e) {
     if (session === terminalSession) terminal.error = e.message;
   }
@@ -67,7 +72,7 @@ function inbox(filter) {
     : '<div class="empty-state"><span aria-hidden="true">◇</span><h3>No recommendations yet</h3><p>Ask the assistant or connect a verified source of agent memos.</p></div>';
 }
 function terminalResearch() {
-  return `${contextLabel()}<div class="research-intro"><span class="eyebrow">FROM IDEA TO EVIDENCE</span><h2>Start with a hypothesis.</h2><p>Review the proposed setup before committing a research run.</p>${commandForm(true)}</div><div class="subnav"><button class="active" data-page="lab">Strategy Lab</button><button data-page="alpha">Alpha Center & quantitative library</button></div>${inbox("research")}<details class="card advanced-tools"><summary>Advanced research workbench · imports, backtests & registry</summary>${lab()}</details><details class="card"><summary>VectorBT research adapter</summary><p>The existing offline VectorBT adapter remains available in the repository. It supports daily SMA crossover and momentum research; it is not a hosted execution worker.</p><code>research.vectorbt_adapter.run_experiment(...)</code><p>Install optional research dependencies in an isolated environment. No automatic promotion.</p></details>`;
+  return `${contextLabel()}<div class="research-intro"><span class="eyebrow">FROM IDEA TO EVIDENCE</span><h2>Start with a hypothesis.</h2><p>Describe an idea. We register it, run a bounded backtest, and record the evidence.</p>${automaticResearchForm()}</div><div class="subnav"><button class="active" data-page="lab">Strategy Lab</button><button data-page="alpha">Alpha Center & quantitative library</button></div>${researchQueuePanel()}<details class="card"><summary>Research recommendations</summary>${inbox("research")}</details><details class="card advanced-tools"><summary>Advanced research workbench · imports, backtests & registry</summary>${lab()}</details><details class="card"><summary>VectorBT research adapter</summary><p>The existing offline VectorBT adapter remains available in the repository. It supports daily SMA crossover and momentum research; it is not a hosted execution worker.</p><code>research.vectorbt_adapter.run_experiment(...)</code><p>Install optional research dependencies in an isolated environment. No automatic promotion.</p></details>`;
 }
 function terminalPortfolios() {
   return `${contextLabel()}<div class="subnav">${data.state.portfolios.map((p) => `<button data-portfolio="${p.id}" class="${selectedPortfolio === p.id ? "active" : ""}">${p.name}</button>`).join("")}</div><div class="card"><div class="row"><h2>${data.state.portfolios.find((p) => p.id === selectedPortfolio).name}</h2>${statusPill("paper_only")}</div><p>Holdings attribution and performance history are not connected to this portfolio.</p>${registry(selectedPortfolio)}<button class="secondary" data-chart-symbol="SPY">View Chart</button></div><details class="card"><summary>Portfolio configuration</summary>${portfolio(selectedPortfolio)}</details><details class="card"><summary>Broker snapshots · read only</summary>${accountsPanel()}</details>`;
@@ -108,6 +113,7 @@ function terminalRender() {
     if (openSections.has(summary.textContent))
       summary.parentElement.open = true;
   if (page === "alpha") ensureAlphaLoaded();
+  if (page === "lab") scheduleResearchQueue();
 }
 async function showReview(id) {
   const session = terminalSession;
@@ -118,7 +124,7 @@ async function showReview(id) {
   reviewId = id;
   const r = result.recommendation;
   const dialog = $("review-dialog");
-  dialog.innerHTML = `<div class="dialog-top"><span class="eyebrow">RECOMMENDATION REVIEW</span><button class="icon-button" data-close-review aria-label="Close review">×</button></div><h2>${escapeHTML(r.title)}</h2><p>${escapeHTML(r.summary)}</p><div class="row">${statusPill(r.status)}${statusPill(r.execution_status)}</div>${r.blocked_reason ? `<p class="warning">${escapeHTML(r.blocked_reason)}</p>` : ""}<dl class="review-facts"><div><dt>Approval required</dt><dd>${pretty(r.approval_level)}</dd></div><div><dt>Estimated cost</dt><dd>${r.estimated_cost_usd === null ? "Unknown" : money(r.estimated_cost_usd)}</dd></div><div><dt>Configuration</dt><dd>v${r.configuration_version} · current v${data.version}</dd></div><div><dt>Expires</dt><dd>${escapeHTML(new Date(r.expires_at).toLocaleString())}</dd></div></dl><details open><summary>Evidence & risks</summary><ul>${r.evidence.map((e) => `<li>${escapeHTML(e)}</li>`).join("")}</ul><h3>Risks</h3><ul>${r.risks.map((e) => `<li>${escapeHTML(e)}</li>`).join("")}</ul><p>${escapeHTML(r.cost_basis)}</p><p>Affected strategies: ${r.affected_strategies.length ? r.affected_strategies.map((id) => escapeHTML(data.state.strategies.find((s) => s.id === id)?.name || id)).join(", ") : "None"}</p></details><details><summary>Proposed configuration</summary><pre>${escapeHTML(JSON.stringify(r.action, null, 2))}</pre></details>${r.action.type === "research" ? `<button class="secondary" data-chart-dataset="${escapeHTML(r.action.request.dataset_id)}">View Chart</button>` : '<button class="secondary" data-chart-symbol="SPY">View Chart</button>'}${["pending", "snoozed"].includes(r.status) ? `<form data-terminal="decision" data-id="${r.id}" data-revision="${r.revision}"><label>Review note<input name="reason" required minlength="3" maxlength="500" value="Reviewed evidence and limitations"></label><label class="check-label"><input name="confirmed" type="checkbox">I approve the specific action above. No brokerage orders will be sent.</label><div class="action-row"><button class="primary-go" name="decision" value="approve" ${r.blocked_reason || r.status === "snoozed" ? "disabled" : ""}>Go · approve${r.action.type === "research" ? " & run" : ""}</button><button class="secondary" name="decision" value="dismiss">Dismiss</button><button class="secondary" name="decision" value="snooze">Snooze 1 hour</button></div></form>${r.action.type === "research" ? `<details><summary>Adjust research configuration</summary><form data-terminal="adjust" data-id="${r.id}" data-revision="${r.revision}"><label>Last development date<input type="date" name="split_date" value="${r.action.request.split_date}" required></label><label>Stop distance (%)<input type="number" min="0.05" max="2" step="0.01" name="stop_pct" value="${r.action.request.parameters.stop_pct}" required></label><label>Reason<input name="reason" minlength="3" required></label><button class="secondary">Save adjustments for review</button></form></details>` : ""}` : ""}${r.status === "approved" && r.action.type === "research" ? `<button class="secondary" data-run-approved="${r.id}">${r.execution_status === "completed" ? "Open saved run" : "Run / retrieve approved research"}</button><button class="secondary" data-chart-run="${r.id}">View research chart</button>` : ""}<details><summary>Audit history (${result.history.length})</summary>${result.history.map((e) => `<p>${escapeHTML(e.created_at)} · ${escapeHTML(e.payload.actor)} · ${escapeHTML(e.payload.action)} · ${escapeHTML(e.payload.reason)}</p>`).join("") || "<p>No review decisions yet.</p>"}</details><p class="muted">${escapeHTML(r.source)} · approval does not acknowledge execution</p><p id="review-error" role="alert"></p>`;
+  dialog.innerHTML = `<div class="dialog-top"><span class="eyebrow">RECOMMENDATION REVIEW</span><button class="icon-button" data-close-review aria-label="Close review">×</button></div><h2>${escapeHTML(r.title)}</h2><p>${escapeHTML(r.summary)}</p><div class="row">${statusPill(r.status)}${statusPill(r.execution_status)}</div>${r.blocked_reason ? `<p class="warning">${escapeHTML(r.blocked_reason)}</p>` : ""}<dl class="review-facts"><div><dt>Approval required</dt><dd>${pretty(r.approval_level)}</dd></div><div><dt>Estimated cost</dt><dd>${r.estimated_cost_usd === null ? "Unknown" : money(r.estimated_cost_usd)}</dd></div><div><dt>Configuration</dt><dd>v${r.configuration_version} · current v${data.version}</dd></div><div><dt>Expires</dt><dd>${escapeHTML(new Date(r.expires_at).toLocaleString())}</dd></div></dl><details open><summary>Evidence & risks</summary><ul>${r.evidence.map((e) => `<li>${escapeHTML(e)}</li>`).join("")}</ul><h3>Risks</h3><ul>${r.risks.map((e) => `<li>${escapeHTML(e)}</li>`).join("")}</ul><p>${escapeHTML(r.cost_basis)}</p><p>Affected strategies: ${r.affected_strategies.length ? r.affected_strategies.map((id) => escapeHTML(data.state.strategies.find((s) => s.id === id)?.name || id)).join(", ") : "None"}</p></details><details><summary>Proposed configuration</summary><pre>${escapeHTML(JSON.stringify(r.action, null, 2))}</pre></details>${r.research_run_id ? `<button class="secondary" data-chart-run="${escapeHTML(r.research_run_id)}">View research chart</button>` : ""}${r.action.type === "research" ? `<button class="secondary" data-chart-dataset="${escapeHTML(r.action.request.dataset_id)}">View Chart</button>` : '<button class="secondary" data-chart-symbol="SPY">View Chart</button>'}${["pending", "snoozed"].includes(r.status) ? `<form data-terminal="decision" data-id="${r.id}" data-revision="${r.revision}"><label>Review note<input name="reason" required minlength="3" maxlength="500" value="Reviewed evidence and limitations"></label><label class="check-label"><input name="confirmed" type="checkbox">I approve the specific action above. No brokerage orders will be sent.</label><div class="action-row"><button class="primary-go" name="decision" value="approve" ${r.blocked_reason || r.status === "snoozed" ? "disabled" : ""}>Go · approve${r.action.type === "research" ? " & run" : ""}</button><button class="secondary" name="decision" value="dismiss">Dismiss</button><button class="secondary" name="decision" value="snooze">Snooze 1 hour</button></div></form>${r.action.type === "research" ? `<details><summary>Adjust research configuration</summary><form data-terminal="adjust" data-id="${r.id}" data-revision="${r.revision}"><label>Last development date<input type="date" name="split_date" value="${r.action.request.split_date}" required></label><label>Stop distance (%)<input type="number" min="0.05" max="2" step="0.01" name="stop_pct" value="${r.action.request.parameters.stop_pct}" required></label><label>Reason<input name="reason" minlength="3" required></label><button class="secondary">Save adjustments for review</button></form></details>` : ""}` : ""}${r.status === "approved" && r.action.type === "research" ? `<button class="secondary" data-run-approved="${r.id}">${r.execution_status === "completed" ? "Open saved run" : "Run / retrieve approved research"}</button><button class="secondary" data-chart-run="${r.id}">View research chart</button>` : ""}<details><summary>Audit history (${result.history.length})</summary>${result.history.map((e) => `<p>${escapeHTML(e.created_at)} · ${escapeHTML(e.payload.actor)} · ${escapeHTML(e.payload.action)} · ${escapeHTML(e.payload.reason)}</p>`).join("") || "<p>No review decisions yet.</p>"}</details><p class="muted">${escapeHTML(r.source)} · approval does not acknowledge execution</p><p id="review-error" role="alert"></p>`;
   if (
     r.status === "pending" &&
     r.action.type === "config" &&
@@ -222,7 +228,38 @@ document.addEventListener("submit", async (e) => {
           : values.text,
         values.portfolio || "day",
       );
-    else if (f.dataset.terminal === "shadow") {
+    else if (f.dataset.terminal === "research-queue") {
+      const session = terminalSession;
+      const request = {
+        request_id: f.dataset.requestId || crypto.randomUUID(),
+        text: values.text,
+        dataset_id: values.dataset_id || null,
+        use_ai: !!f.elements.use_ai?.checked,
+        allow_import: !!f.elements.allow_import?.checked,
+      };
+      f.dataset.requestId = request.request_id;
+      const job = await api("/api/research-queue/jobs", request);
+      if (session !== terminalSession || !accessToken) return;
+      await loadTerminal();
+      render();
+      scheduleResearchQueue();
+      const processed = await api(
+        "/api/research-queue/jobs/" + encodeURIComponent(job.id) + "/process",
+        {},
+      );
+      if (session !== terminalSession || !accessToken) return;
+      await refresh();
+      if (typeof loadResearch === "function") await loadResearch();
+      notify(
+        processed.status === "completed"
+          ? "Research evidence saved. Paper promotion remains manual."
+          : "Research " +
+              processed.status +
+              ": " +
+              (processed.result?.reason || "Progress is saved in the queue."),
+        processed.status === "blocked",
+      );
+    } else if (f.dataset.terminal === "shadow") {
       const result = await api("/api/shadow/cycles", {
         run_id: values.run_id,
         configuration_version: data.version,
@@ -308,4 +345,94 @@ document.addEventListener("click", async (e) => {
   } catch (error) {
     notify(error.message, true);
   }
+});
+
+let researchQueueTimer;
+function automaticResearchForm() {
+  const datasets = terminal.queue?.datasets || [];
+  return `<form data-terminal="research-queue"><label for="research-idea">Trading idea</label><textarea id="research-idea" name="text" required minlength="3" maxlength="4000" rows="3" placeholder="Test a bullish SPY opening range breakout"></textarea><button class="primary-go">Research this idea ↗</button><p class="muted">One fixed-default ORB/VWAP trial. Evidence and research stages update automatically. No paper promotion or orders.</p><details><summary>Data, AI & research limits</summary><label>Dataset<select name="dataset_id"><option value="">Automatic · latest owned historical data</option>${datasets.map((d) => `<option value="${escapeHTML(d.id)}">${escapeHTML(d.symbol + " · " + d.kind + " · " + d.start + " to " + d.end)}</option>`).join("")}</select></label><label class="check-label"><input type="checkbox" name="allow_import" checked>Import 60 days using existing IEX access if no historical dataset is saved</label>${terminal.queue?.ai_configured ? '<label class="check-label"><input type="checkbox" name="use_ai">Send this idea to OpenAI for optional paid template interpretation (cost unknown; one AI attempt per UTC day)</label>' : "<p>Optional AI interpretation is not configured. Supported ideas use explicit template rules.</p>"}<p>12 jobs per UTC day; one trial per job; no parameter search. Unsupported ideas stop with an explanation. Synthetic datasets never qualify research.</p></details></form>`;
+}
+function researchQueuePanel() {
+  return `<section class="card"><div class="row"><h2>Research progress</h2><button class="secondary" type="button" data-queue-refresh>Refresh progress</button></div><div id="research-queue-list">${researchQueueRows()}</div><p id="research-queue-error" role="alert"></p><details><summary>Background worker setup</summary><p>The page starts your submitted job automatically. A persistent worker recovers interrupted jobs and processes queued work when the browser is closed. Worker: ${escapeHTML(terminal.queue?.worker_status || "not observed")}.</p><code>python -m quant_engine.research_queue.worker</code><p>Set QE_RESEARCH_TOKEN privately to your development owner session. Paper promotion remains a separate human approval.</p></details></section>`;
+}
+function researchQueueRows() {
+  if (terminal.queue?.error)
+    return `<p role="alert">Research queue unavailable: ${escapeHTML(terminal.queue.error)}</p>`;
+  const jobs = terminal.queue?.jobs || [];
+  return jobs.length
+    ? jobs
+        .map(
+          (j) =>
+            `<article class="recommendation" data-job-id="${escapeHTML(j.id)}"><div><div class="row">${statusPill(j.status)}${j.result?.stage ? statusPill(j.result.stage) : ""}</div><h3>${escapeHTML(j.input)}</h3><p>${escapeHTML(j.result?.reason || (j.status === "queued" ? "Saved and waiting for a worker." : j.status === "running" ? "Preparing data, running the test and checking evidence." : j.result ? "Evidence recorded; paper approval unchanged." : "Interrupted check can recover after its lease."))}</p>${j.result?.validation_reasons?.length ? `<details><summary>${j.result.validation_reasons.length} validation checks need attention</summary><ul>${j.result.validation_reasons.map((r) => `<li>${escapeHTML(r)}</li>`).join("")}</ul></details>` : ""}${j.plan ? `<details><summary>Specification & provenance</summary><pre>${escapeHTML(JSON.stringify(j.plan, null, 2))}</pre></details>` : ""}${j.result?.metrics ? `<details><summary>Development & held-out metrics</summary><pre>${escapeHTML(JSON.stringify(j.result.metrics, null, 2))}</pre></details>` : ""}</div>${j.result?.run_id ? `<button class="secondary" data-chart-run="${escapeHTML(j.result.run_id)}">View Chart</button>` : ""}${["queued", "recoverable"].includes(j.status) ? `<button class="secondary" data-queue-process="${escapeHTML(j.id)}">Resume research</button>` : ""}</article>`,
+        )
+        .join("")
+    : "<p>No research jobs yet. Start with an idea above.</p>";
+}
+function scheduleResearchQueue() {
+  clearTimeout(researchQueueTimer);
+  if (
+    !accessToken ||
+    page !== "lab" ||
+    !(terminal.queue?.jobs || []).some((j) =>
+      ["queued", "running", "recoverable"].includes(j.status),
+    )
+  )
+    return;
+  researchQueueTimer = setTimeout(refreshResearchQueue, 3000);
+}
+async function refreshResearchQueue() {
+  const session = terminalSession;
+  try {
+    const queue = await api("/api/research-queue/jobs");
+    if (session !== terminalSession || !accessToken) return;
+    const finished = queue.jobs.some(
+      (j) =>
+        j.result &&
+        !(terminal.queue?.jobs || []).find((old) => old.id === j.id)?.result,
+    );
+    if (finished) {
+      const [state, log, overview, runs] = await Promise.all([
+        api("/api/state"),
+        api("/api/history"),
+        api("/api/terminal/overview"),
+        api("/api/research/runs"),
+      ]);
+      if (session !== terminalSession || !accessToken) return;
+      data = state;
+      history = log;
+      terminal = { ...terminal, ...overview, shadowRuns: runs };
+      if ($("version")) $("version").textContent = "Saved v" + data.version;
+    }
+    terminal.queue = queue;
+    if ($("research-queue-list"))
+      $("research-queue-list").innerHTML = researchQueueRows();
+    if ($("research-queue-error")) $("research-queue-error").textContent = "";
+  } catch (error) {
+    if (session === terminalSession && $("research-queue-error"))
+      $("research-queue-error").textContent = error.message;
+  }
+  scheduleResearchQueue();
+}
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-queue-refresh],[data-queue-process]");
+  if (!b) return;
+  b.disabled = true;
+  try {
+    if (b.dataset.queueProcess)
+      await api(
+        "/api/research-queue/jobs/" +
+          encodeURIComponent(b.dataset.queueProcess) +
+          "/process",
+        {},
+      );
+    await refreshResearchQueue();
+  } catch (error) {
+    notify(error.message, true);
+  } finally {
+    b.disabled = false;
+  }
+});
+document.addEventListener("input", (e) => {
+  const form = e.target.closest('[data-terminal="research-queue"]');
+  if (form) delete form.dataset.requestId;
 });
