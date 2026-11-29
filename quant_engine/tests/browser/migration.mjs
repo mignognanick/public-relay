@@ -367,6 +367,53 @@ console.log(
   "Terminal migration: atomic config and receipt, rollback, stale versions, ownership and immutable audit passed.",
 );
 
+await db.exec("reset role");
+await db.exec(
+  readFileSync(
+    "supabase/migrations/20261129200008_shadow_observation_records.sql",
+    "utf8",
+  ),
+);
+await db.exec(
+  `set role authenticated; set request.jwt.claim.sub='${owner}'; set request.jwt.claims='{}';`,
+);
+for (const kind of ["shadow_claim", "shadow_run"]) {
+  await db.query(
+    "insert into qe_terminal_records(owner,kind,id,payload) values ($1,$2,$3,$4)",
+    [owner, kind, "shadow-test", {}],
+  );
+  await assert.rejects(
+    () =>
+      db.query(
+        "insert into qe_terminal_records(owner,kind,id,payload) values ($1,$2,$3,$4)",
+        [owner, kind, "shadow-test", {}],
+      ),
+    /duplicate/i,
+  );
+}
+await db.exec(
+  "set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002'",
+);
+assert.equal(
+  (
+    await db.query(
+      "select * from qe_terminal_records where kind like 'shadow_%'",
+    )
+  ).rows.length,
+  0,
+);
+await assert.rejects(
+  () =>
+    db.query(
+      "insert into qe_terminal_records(owner,kind,id,payload) values ($1,$2,$3,$4)",
+      [owner, "shadow_run", "other", {}],
+    ),
+  /row-level security/i,
+);
+console.log(
+  "Shadow migration: immutable claims/results, duplicate prevention and owner isolation passed.",
+);
+
 await db.close();
 console.log(
   "Migration: ownership, RLS, append-only audit, version conflicts, anonymous denial and PAPER constraint passed.",

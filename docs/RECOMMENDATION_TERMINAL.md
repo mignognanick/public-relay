@@ -1,5 +1,7 @@
 # Recommendation-first terminal
 
+The subsequent [agent shadow-mode milestone](AGENT_SHADOW_MODE.md) connects deterministic evidence workers and an optional AI CIO summary. Execution remains disconnected.
+
 Development base: `dev/quant-research-enhancements` at `b9cd34f`. Review branch: `dev/recommendation-first-ux`. No production deployment, database changes, broker orders or strategy promotion were performed.
 
 ## Working functionality
@@ -49,7 +51,7 @@ The new migration adds owner-scoped immutable `qe_terminal_records` and invoker 
 
 ## API and integration contracts
 
-All `/api/terminal` routes reuse the dashboard authorization dependency and current user's storage scope. See `/docs` on the local dashboard for full schemas.
+All `/api/terminal` routes reuse the dashboard authorization dependency and current user's storage scope. See the Pydantic models in `quant_engine/terminal/models.py` for full schemas; public OpenAPI documentation is disabled.
 
 - `GET /overview`: inbox and explicit connection limitations.
 - `POST /command`: `{ "text": "Switch to a bearish playbook", "portfolio": "day" }` creates a proposal, never an order.
