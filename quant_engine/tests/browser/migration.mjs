@@ -147,17 +147,45 @@ await db.query(
 );
 await db.query(
   "insert into public.qe_research_hypotheses(owner,hypothesis_id,source_id,title,thesis,portfolio,strategy_key,status) values ($1,$2,$3,$4,$5,$6,$7,$8)",
-  [owner, "hyp-hp", "ks_8_1_hp_filter", "HP Trend", "Causal HP trend", "swing", "hp_trend_filter", "queued"],
+  [
+    owner,
+    "hyp-hp",
+    "ks_8_1_hp_filter",
+    "HP Trend",
+    "Causal HP trend",
+    "swing",
+    "hp_trend_filter",
+    "queued",
+  ],
 );
 await db.query(
   "insert into public.qe_alpha_definitions(owner,alpha_id,version,strategy_key,source_id,portfolio,deployment_status,spec_hash) values ($1,$2,$3,$4,$5,$6,$7,$8)",
-  [owner, "hp_spy", 1, "hp_trend_filter", "ks_8_1_hp_filter", "swing", "research", "a".repeat(64)],
+  [
+    owner,
+    "hp_spy",
+    1,
+    "hp_trend_filter",
+    "ks_8_1_hp_filter",
+    "swing",
+    "research",
+    "a".repeat(64),
+  ],
 );
 await assert.rejects(
   () =>
     db.query(
       "insert into public.qe_alpha_definitions(owner,alpha_id,version,strategy_key,source_id,portfolio,execution,deployment_status,spec_hash) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
-      [owner, "hp_live", 1, "hp_trend_filter", "ks_8_1_hp_filter", "swing", "LIVE", "research", "b".repeat(64)],
+      [
+        owner,
+        "hp_live",
+        1,
+        "hp_trend_filter",
+        "ks_8_1_hp_filter",
+        "swing",
+        "LIVE",
+        "research",
+        "b".repeat(64),
+      ],
     ),
   /check constraint/i,
 );
@@ -171,37 +199,84 @@ await db.query(
 );
 await db.query(
   "insert into public.qe_correlation_matrices(owner,matrix_id,as_of_date,window_days,alpha_ids,correlation_matrix,covariance_matrix,shrinkage) values ($1,$2,$3,$4,$5,$6,$7,$8)",
-  [owner, "corr-1", "2024-02-05", 20, JSON.stringify(["hp_spy"]), JSON.stringify([[1]]), JSON.stringify([[0.0001]]), 0.25],
+  [
+    owner,
+    "corr-1",
+    "2024-02-05",
+    20,
+    JSON.stringify(["hp_spy"]),
+    JSON.stringify([[1]]),
+    JSON.stringify([[0.0001]]),
+    0.25,
+  ],
 );
 await db.query(
   "insert into public.qe_allocation_history(owner,allocation_id,model,as_of_date,weights,reason) values ($1,$2,$3,$4,$5,$6)",
-  [owner, "alloc-1", "v1", "2024-02-05", JSON.stringify({ hp_spy: "1.0" }), "Initial equal risk test"],
+  [
+    owner,
+    "alloc-1",
+    "v1",
+    "2024-02-05",
+    JSON.stringify({ hp_spy: "1.0" }),
+    "Initial equal risk test",
+  ],
 );
 await assert.rejects(
   () =>
     db.query(
       "insert into public.qe_validation_approvals(owner,approval_id,alpha_id,alpha_version,experiment_id,validation_status,paper_approved,approved_by,held_out_trades,reason) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
-      [owner, "appr-bad", "hp_spy", 1, "exp-1", "paper_approved", true, "nick", 10, "Too few trades"],
+      [
+        owner,
+        "appr-bad",
+        "hp_spy",
+        1,
+        "exp-1",
+        "paper_approved",
+        true,
+        "nick",
+        10,
+        "Too few trades",
+      ],
     ),
   /check constraint/i,
 );
 await db.query(
   "insert into public.qe_validation_approvals(owner,approval_id,alpha_id,alpha_version,experiment_id,validation_status,paper_approved,approved_by,held_out_trades,reason) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
-  [owner, "appr-1", "hp_spy", 1, "exp-1", "rejected", false, null, 10, "Synthetic dataset rejected"],
+  [
+    owner,
+    "appr-1",
+    "hp_spy",
+    1,
+    "exp-1",
+    "rejected",
+    false,
+    null,
+    10,
+    "Synthetic dataset rejected",
+  ],
 );
 await assert.rejects(
   () => db.exec("delete from public.qe_validation_approvals"),
   /permission denied/i,
 );
 await assert.rejects(
-  () => db.exec("update public.qe_alpha_definitions set deployment_status='retired'"),
+  () =>
+    db.exec(
+      "update public.qe_alpha_definitions set deployment_status='retired'",
+    ),
   /permission denied/i,
 );
 await db.exec(
   "set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002'",
 );
-assert.equal((await db.query("select * from public.qe_alpha_definitions")).rows.length, 0);
-assert.equal((await db.query("select * from public.qe_experiment_results")).rows.length, 0);
+assert.equal(
+  (await db.query("select * from public.qe_alpha_definitions")).rows.length,
+  0,
+);
+assert.equal(
+  (await db.query("select * from public.qe_experiment_results")).rows.length,
+  0,
+);
 await db.exec("reset role; set role anon");
 await assert.rejects(
   () => db.exec("select * from public.qe_alpha_definitions"),
@@ -210,6 +285,88 @@ await assert.rejects(
 console.log(
   "Alpha research migration: all 8 tables, RLS isolation, append-only grants, PAPER constraint and approval guards passed.",
 );
+
+await db.exec("reset role; set request.jwt.claims='{}';");
+await db.exec(
+  readFileSync(
+    "supabase/migrations/20261128051647_recommendation_terminal.sql",
+    "utf8",
+  ),
+);
+await db.exec(`set role authenticated; set request.jwt.claim.sub='${owner}';`);
+const beforeVersion = Number(
+  (await db.query("select max(version) as v from qe_versions")).rows[0].v,
+);
+const rows = JSON.stringify([
+  { kind: "receipt", id: "approve-once", payload: { test: true } },
+]);
+await db.query("select qe_terminal_commit($1,$2,$3,$4)", [
+  beforeVersion,
+  JSON.stringify({ execution: "PAPER" }),
+  "Review test",
+  rows,
+]);
+await assert.rejects(
+  () =>
+    db.query("select qe_terminal_commit($1,$2,$3,$4)", [
+      beforeVersion,
+      JSON.stringify({ execution: "PAPER" }),
+      "Stale test",
+      rows,
+    ]),
+  /conflict/i,
+);
+await assert.rejects(
+  () =>
+    db.query("select qe_terminal_commit($1,$2,$3,$4)", [
+      beforeVersion + 1,
+      JSON.stringify({ execution: "PAPER" }),
+      "Duplicate receipt",
+      rows,
+    ]),
+  /duplicate/i,
+);
+assert.equal(
+  Number(
+    (await db.query("select max(version) as v from qe_versions")).rows[0].v,
+  ),
+  beforeVersion + 1,
+);
+await assert.rejects(
+  () => db.exec("update qe_terminal_records set payload='{}'"),
+  /permission denied/i,
+);
+await assert.rejects(
+  () => db.exec("delete from qe_terminal_records"),
+  /permission denied/i,
+);
+await db.exec(
+  "set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002'",
+);
+assert.equal(
+  (await db.query("select * from qe_terminal_records")).rows.length,
+  0,
+);
+await db.exec(
+  `set request.jwt.claim.sub='${owner}'; set request.jwt.claims='{"is_anonymous":true}';`,
+);
+await assert.rejects(
+  () =>
+    db.query("select qe_terminal_commit(null,null,$1,$2)", [
+      "Anonymous test",
+      rows,
+    ]),
+  /Registered owner/i,
+);
+await db.exec("reset role; set role anon");
+await assert.rejects(
+  () => db.exec("select * from qe_terminal_records"),
+  /permission denied/i,
+);
+console.log(
+  "Terminal migration: atomic config and receipt, rollback, stale versions, ownership and immutable audit passed.",
+);
+
 await db.close();
 console.log(
   "Migration: ownership, RLS, append-only audit, version conflicts, anonymous denial and PAPER constraint passed.",
