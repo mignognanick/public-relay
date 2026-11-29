@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from quant_engine.backtesting.api import router as research_router
 from quant_engine.dashboard.alpha_api import router as alpha_router
+from quant_engine.terminal.api import router as terminal_router
 from quant_engine.dashboard.domain import Command, transition, view
 from quant_engine.brokers.readonly import accounts_snapshot
 from quant_engine.dashboard.store import Conflict, SQLiteStore, SupabaseStore, Unavailable
@@ -145,7 +146,10 @@ def create_app(store=None, env=None, client=None, brokers_client=None, history_c
         version = database.save(*who, version, updated, body.action + ': ' + body.reason)
         return view(updated, version)
 
-    app.include_router(research_router(database, identity, config, history_client))
+    research_routes = research_router(database, identity, config, history_client)
+    app.include_router(research_routes)
+    run_research = next(route.endpoint for route in research_routes.routes if route.path == "/api/research/runs" and "POST" in route.methods)
+    app.include_router(terminal_router(database, identity, config, run_research, history_client))
     app.include_router(alpha_router(database, identity))
 
     app.mount('/static', StaticFiles(directory=STATIC), name='static')

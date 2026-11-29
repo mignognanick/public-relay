@@ -1,5 +1,7 @@
 # Quant Engine dashboard — foundation milestone
 
+For the current five-section interface, recommendation approvals, charting, migrations and verification, see [Recommendation terminal](RECOMMENDATION_TERMINAL.md). The milestone notes below describe the earlier foundation.
+
 This is a separate, authenticated paper-only control plane. It does not import `api/index.py`, connect a brokerage, place even paper orders, or change the production relay. `app.py` and `vercel.json` still serve the existing relay. Run the dashboard explicitly using the entrypoint below.
 
 ## Baseline and branch
