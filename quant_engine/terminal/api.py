@@ -48,10 +48,22 @@ def router(database, identity, config, run_research, history_client=None):
             agents.append(
                 {
                     "id": name,
-                    "status": "memo_received" if fresh else "not_connected",
+                    "status": (
+                        (
+                            heartbeat["payload"].get("status", "cycle_received")
+                            if heartbeat["payload"].get("source") == "shadow_worker"
+                            else "memo_received"
+                        )
+                        if fresh
+                        else "not_connected"
+                    ),
                     "last_seen": heartbeat["created_at"] if heartbeat else None,
                     "detail": (
-                        "Owner-authenticated memo received; no independent worker heartbeat verification"
+                        (
+                            "Recent order-free shadow cycle; not execution acknowledgement"
+                            if heartbeat["payload"].get("source") == "shadow_worker"
+                            else "Owner-authenticated memo received; no independent worker heartbeat verification"
+                        )
                         if fresh
                         else "No fresh agent memo"
                     ),

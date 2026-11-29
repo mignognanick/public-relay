@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, ValidationError
 from quant_engine.backtesting.api import router as research_router
 from quant_engine.dashboard.alpha_api import router as alpha_router
 from quant_engine.terminal.api import router as terminal_router
+from quant_engine.shadow.api import router as shadow_router
 from quant_engine.dashboard.domain import Command, transition, view
 from quant_engine.brokers.readonly import accounts_snapshot
 from quant_engine.dashboard.store import Conflict, SQLiteStore, SupabaseStore, Unavailable
@@ -27,8 +28,8 @@ class Login(BaseModel):
     password: str = Field(min_length=1, max_length=1024)
 
 
-def create_app(store=None, env=None, client=None, brokers_client=None, history_client=None):
-    keys = ('QE_AUTH_MODE', 'QE_LOCAL_TOKEN', 'QE_SUPABASE_URL', 'QE_SUPABASE_PUBLISHABLE_KEY', 'QE_SQLITE_PATH', 'VERCEL', 'ALPACA_PAPER_KEY_ID', 'ALPACA_PAPER_SECRET_KEY', 'PUBLIC_READONLY_SECRET', 'PUBLIC_ACCOUNT_ID')
+def create_app(store=None, env=None, client=None, brokers_client=None, history_client=None, cio_client=None):
+    keys = ('QE_AUTH_MODE', 'QE_LOCAL_TOKEN', 'QE_SUPABASE_URL', 'QE_SUPABASE_PUBLISHABLE_KEY', 'QE_SQLITE_PATH', 'VERCEL', 'ALPACA_PAPER_KEY_ID', 'ALPACA_PAPER_SECRET_KEY', 'PUBLIC_READONLY_SECRET', 'PUBLIC_ACCOUNT_ID', 'QE_CIO_ENABLED', 'QE_CIO_API_KEY', 'QE_CIO_MODEL')
     config = {key: os.environ[key] for key in keys if key in os.environ} if env is None else dict(env)
     auth_mode = config.get('QE_AUTH_MODE', 'local')
     token = config.get('QE_LOCAL_TOKEN', '')
@@ -151,6 +152,7 @@ def create_app(store=None, env=None, client=None, brokers_client=None, history_c
     run_research = next(route.endpoint for route in research_routes.routes if route.path == "/api/research/runs" and "POST" in route.methods)
     app.include_router(terminal_router(database, identity, config, run_research, history_client))
     app.include_router(alpha_router(database, identity))
+    app.include_router(shadow_router(database, identity, config, history_client, cio_client))
 
     app.mount('/static', StaticFiles(directory=STATIC), name='static')
     return app

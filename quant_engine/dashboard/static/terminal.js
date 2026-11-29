@@ -30,9 +30,13 @@ function clearTerminal() {
 async function loadTerminal() {
   const session = terminalSession;
   try {
-    const result = await api("/api/terminal/overview");
+    const [result, shadow, shadowRuns] = await Promise.all([
+      api("/api/terminal/overview"),
+      api("/api/shadow/status"),
+      api("/api/research/runs"),
+    ]);
     if (session === terminalSession && accessToken)
-      terminal = { ...result, error: "" };
+      terminal = { ...result, shadow, shadowRuns, error: "" };
   } catch (e) {
     if (session === terminalSession) terminal.error = e.message;
   }
@@ -49,10 +53,10 @@ function terminalHome() {
   );
   const actionable = pending.find((r) => !r.blocked_reason);
   const connected = (accounts.accounts || []).filter((a) => a.connected);
-  return `${contextLabel()}<div class="hero"><div><h2>Your next move,<br><span>with the full picture.</span></h2><p>${actionable ? escapeHTML(actionable.title) : "Build a plan. Review the evidence. Stay in control."}</p><button class="primary-go" ${actionable ? `data-review="${escapeHTML(actionable.id)}"` : "data-focus-command"}>Go <span aria-hidden="true">↗</span></button><small>${actionable ? "Review before approval" : "Start with a recommendation"} · Paper workspace</small></div><div class="plan-state"><span class="eyebrow">DAILY PLAN</span><h3>${actionable ? "Ready for review" : "Awaiting evidence"}</h3><p>${actionable ? escapeHTML(actionable.summary) : "No fresh market-agent assessment is connected."}</p><div class="state-line"><span>Execution worker</span>${statusPill("disconnected")}</div><div class="state-line"><span>New-entry preference</span>${statusPill(data.state.paused ? "paused" : "pending")}</div><button class="secondary" data-pause ${data.state.paused ? "disabled" : ""}>${data.state.paused ? "New entries paused" : "Pause new entries"}</button></div></div><div class="metric-strip"><div><span>Portfolio performance</span><strong>${connected.length ? "Account snapshots available" : "—"}</strong><small>No verified performance history</small></div><div><span>Market regime</span><strong>Unconfirmed</strong><small>Day preference: ${escapeHTML(pretty(data.state.portfolios[0].regime))}</small></div><div><span>To review</span><strong>${pending.length.toString().padStart(2, "0")}</strong><small>Across your investment committee</small></div></div><div class="home-grid"><section class="card"><div class="row"><h2>Recommendation inbox</h2><span class="badge">AI CIO</span></div><p class="muted">${terminal.model_connected ? "Connected committee" : "Rules-based assistant · AI agents not connected"}</p>${inbox()}<details><summary>Agent health & transparency</summary>${terminal.agents.map((a) => `<div class="state-line"><span>${pretty(a.id)}</span>${statusPill(a.status)}</div>`).join("")}<p class="muted">A received memo is owner-authenticated evidence, not a verified running agent. Worker acknowledgement: none.</p></details></section><section class="card command-card"><span class="eyebrow">COMMAND CENTER</span><h2>What would you like to do?</h2>${commandForm()}<div class="suggestions"><button class="text-button" data-prompt="Recommend today’s trading plan">Today’s plan ↗</button><button class="text-button" data-prompt="Explain why no trades were taken">Explain inactivity ↗</button><button class="text-button" data-prompt="Switch to a bearish playbook">Bearish playbook ↗</button><button class="text-button" data-prompt="Find tax harvesting opportunities">Tax opportunities ↗</button><button class="text-button" data-prompt="Reduce correlated strategy exposure">Review exposure ↗</button></div></section></div>${terminal.error ? `<p role="alert" class="error">Recommendations unavailable: ${escapeHTML(terminal.error)}</p>` : ""}`;
+  return `${contextLabel()}<div class="hero"><div><h2>Your next move,<br><span>with the full picture.</span></h2><p>${actionable ? escapeHTML(actionable.title) : "Build a plan. Review the evidence. Stay in control."}</p><button class="primary-go" ${actionable ? `data-review="${escapeHTML(actionable.id)}"` : "data-focus-command"}>Go <span aria-hidden="true">↗</span></button><small>${actionable ? "Review before approval" : "Start with a recommendation"} · Paper workspace</small></div><div class="plan-state"><span class="eyebrow">DAILY PLAN</span><h3>${actionable ? "Ready for review" : "Awaiting evidence"}</h3><p>${actionable ? escapeHTML(actionable.summary) : "No fresh market-agent assessment is connected."}</p><div class="state-line"><span>Execution worker</span>${statusPill("disconnected")}</div><div class="state-line"><span>New-entry preference</span>${statusPill(data.state.paused ? "paused" : "pending")}</div><button class="secondary" data-pause ${data.state.paused ? "disabled" : ""}>${data.state.paused ? "New entries paused" : "Pause new entries"}</button></div></div><div class="metric-strip"><div><span>Portfolio performance</span><strong>${connected.length ? "Account snapshots available" : "—"}</strong><small>No verified performance history</small></div><div><span>Market regime</span><strong>Unconfirmed</strong><small>Day preference: ${escapeHTML(pretty(data.state.portfolios[0].regime))}</small></div><div><span>To review</span><strong>${pending.length.toString().padStart(2, "0")}</strong><small>Across your investment committee</small></div></div><div class="home-grid"><section class="card"><div class="row"><h2>Recommendation inbox</h2><span class="badge">AI CIO</span></div><p class="muted">${terminal.model_connected ? "Connected committee" : "Deterministic agents · optional AI CIO"}</p>${inbox()}<details><summary>Agent health & transparency</summary>${terminal.agents.map((a) => `<div class="state-line"><span>${pretty(a.id)}</span>${statusPill(a.status)}</div>`).join("")}<p class="muted">A recent cycle or memo is evidence of observation, not an execution acknowledgement.</p></details></section><section class="card command-card"><span class="eyebrow">COMMAND CENTER</span><h2>What would you like to do?</h2>${commandForm()}<div class="suggestions"><button class="text-button" data-prompt="Recommend today’s trading plan">Today’s plan ↗</button><button class="text-button" data-prompt="Explain why no trades were taken">Explain inactivity ↗</button><button class="text-button" data-prompt="Switch to a bearish playbook">Bearish playbook ↗</button><button class="text-button" data-prompt="Find tax harvesting opportunities">Tax opportunities ↗</button><button class="text-button" data-prompt="Reduce correlated strategy exposure">Review exposure ↗</button></div></section></div>${terminal.error ? `<p role="alert" class="error">Recommendations unavailable: ${escapeHTML(terminal.error)}</p>` : ""}`;
 }
 function commandForm(researchOnly = false) {
-  return `<form data-terminal="command"><label class="sr-only" for="idea-input">${researchOnly ? "Trading idea, TradingView link, paper or strategy code" : "Request a recommendation"}</label><textarea id="idea-input" name="text" required minlength="3" maxlength="12000" rows="${researchOnly ? 4 : 3}" placeholder="${researchOnly ? "Paste an idea, TradingView link, research paper or strategy code…" : "Ask for a plan, an explanation, or a change…"}"></textarea>${researchOnly ? '<input type="hidden" name="research_only" value="true">' : '<details><summary>Portfolio context</summary><label>Portfolio<select name="portfolio"><option value="day">Day Trading</option><option value="swing">Swing Trading</option><option value="long_term">Long-Term Investing</option></select></label></details>'}<button class="${researchOnly ? "primary-go" : "secondary"}" type="submit">${researchOnly ? "Propose research plan" : "Recommend"} ↗</button><p class="muted">No model API connected. Supported requests use explicit rules; unfamiliar ideas need specification.</p></form>`;
+  return `<form data-terminal="command"><label class="sr-only" for="idea-input">${researchOnly ? "Trading idea, TradingView link, paper or strategy code" : "Request a recommendation"}</label><textarea id="idea-input" name="text" required minlength="3" maxlength="12000" rows="${researchOnly ? 4 : 3}" placeholder="${researchOnly ? "Paste an idea, TradingView link, research paper or strategy code…" : "Ask for a plan, an explanation, or a change…"}"></textarea>${researchOnly ? '<input type="hidden" name="research_only" value="true">' : '<details><summary>Portfolio context</summary><label>Portfolio<select name="portfolio"><option value="day">Day Trading</option><option value="swing">Swing Trading</option><option value="long_term">Long-Term Investing</option></select></label></details>'}<button class="${researchOnly ? "primary-go" : "secondary"}" type="submit">${researchOnly ? "Propose research plan" : "Recommend"} ↗</button><p class="muted">Commands use explicit rules. Optional AI summaries are available in Controls when configured.</p></form>`;
 }
 function inbox(filter) {
   const list = terminal.recommendations.filter(
@@ -99,7 +103,7 @@ function terminalRender() {
             ? `<div class="subnav"><button data-page="lab">Strategy Lab</button><button class="active" data-page="alpha">Alpha Center & quantitative library</button></div>${alphaPanel()}`
             : page === "tax"
               ? `${contextLabel()}<div class="card"><h2>Tax planning</h2><p>Federal carryforward: <strong>${money(data.state.tax.carryforward)}</strong> · unverified</p><button class="primary-go" data-prompt="Find tax harvesting opportunities">Review opportunities ↗</button></div>${inbox("tax")}<details class="card"><summary>Tax scenarios & assumptions</summary>${tax()}</details>`
-              : `${contextLabel()}<div class="card"><div class="row"><div><h2>Execution stays under your control.</h2><p>Worker disconnected · no acknowledged configuration</p></div><button class="primary-go" data-pause ${data.state.paused ? "disabled" : ""}>${data.state.paused ? "Entries paused" : "Pause new entries"}</button></div></div><details class="card"><summary>Configuration, portfolio controls & audit history</summary>${control()}</details>`;
+              : `${contextLabel()}${shadowPanel()}<div class="card"><div class="row"><div><h2>Execution stays under your control.</h2><p>Worker disconnected · no acknowledged configuration</p></div><button class="primary-go" data-pause ${data.state.paused ? "disabled" : ""}>${data.state.paused ? "Entries paused" : "Pause new entries"}</button></div></div><details class="card"><summary>Configuration, portfolio controls & audit history</summary>${control()}</details>`;
   for (const summary of $("content").querySelectorAll("details > summary"))
     if (openSections.has(summary.textContent))
       summary.parentElement.open = true;
@@ -218,7 +222,17 @@ document.addEventListener("submit", async (e) => {
           : values.text,
         values.portfolio || "day",
       );
-    else {
+    else if (f.dataset.terminal === "shadow") {
+      const result = await api("/api/shadow/cycles", {
+        run_id: values.run_id,
+        configuration_version: data.version,
+        ai_summary: !!f.elements.ai_summary?.checked,
+      });
+      await refresh();
+      notify(
+        "Shadow check: " + pretty(result.status) + ". No orders submitted.",
+      );
+    } else {
       const rec = terminal.recommendations.find((r) => r.id === f.dataset.id);
       const action = ["adjust", "adjust-config"].includes(f.dataset.terminal)
         ? "adjust"
@@ -268,3 +282,30 @@ try {
 } catch {
   document.documentElement.dataset.theme = "dark";
 }
+
+function shadowPanel() {
+  const status = terminal.shadow;
+  if (!status)
+    return '<section class="card"><h2>Agent shadow mode</h2><p>Shadow status unavailable. Refresh to retry.</p></section>';
+  const runs = (terminal.shadowRuns || []).filter(
+    (r) =>
+      r.status === "completed" &&
+      data.state.strategies.some(
+        (s) =>
+          s.id === r.request.strategy_id &&
+          s.stage !== "archived" &&
+          s.portfolio === "day",
+      ),
+  );
+  const latest = status.latest;
+  return `<section class="card" id="shadow-panel"><div class="row"><h2>Agent shadow mode</h2>${statusPill(status.status)}</div><p>Observe signals. Review evidence. No orders.</p><form data-terminal="shadow"><label>Research configuration<select name="run_id" required>${runs.map((r) => `<option value="${escapeHTML(r.id)}">${escapeHTML(r.request.template + " · " + r.dataset.symbol + " · " + r.dataset.kind + " · " + r.id.slice(0, 8))}</option>`).join("")}</select></label>${!runs.length ? "<p>Complete an ORB or VWAP backtest in Research first.</p>" : ""}${status.ai_configured ? '<label class="check-label"><input type="checkbox" name="ai_summary">Request optional paid AI summary (cost unknown; one attempt per UTC day)</label>' : '<p class="muted">AI summary disabled. Deterministic agents do not make paid model calls.</p>'}<button class="primary-go" ${runs.length ? "" : "disabled"}>Run shadow check</button></form><p class="muted">Shadow configuration acknowledgement: ${status.shadow_acknowledged_version == null ? "none" : "v" + status.shadow_acknowledged_version}. Execution remains disconnected.</p>${latest ? `<details open><summary>Latest agent evidence · ${escapeHTML(latest.status)}</summary><p>${escapeHTML(latest.finished_at)}</p>${latest.market ? `<p>Market: ${escapeHTML(latest.market.status)} · ${escapeHTML(latest.market.detail)}</p><p>Research: ${latest.research.held_out_trades} held-out trades · ${escapeHTML(latest.research.dataset_kind)}</p><p>Risk: ${escapeHTML(latest.risk.status)}</p><ul>${latest.risk.reasons.map((r) => `<li>${escapeHTML(r)}</li>`).join("")}</ul><p>${escapeHTML(latest.cio.text)}</p><button class="secondary" type="button" data-shadow-chart="${escapeHTML(latest.symbol)}">View shadow chart</button>` : `<p>${escapeHTML(latest.error || "")}</p>`}<details><summary>Complete cycle record</summary><pre>${escapeHTML(JSON.stringify(latest, null, 2))}</pre></details></details>` : ""}<details><summary>Continuous observation setup</summary><p>Run the authenticated shadow worker on your development machine. It checks once per minute; the server records at most one cycle per strategy/configuration every five minutes. Session expiry stops the worker. No worker starts automatically from this screen.</p><code>python -m quant_engine.shadow.worker --run-id RESEARCH_RUN_ID</code></details></section>`;
+}
+document.addEventListener("click", async (e) => {
+  const button = e.target.closest("[data-shadow-chart]");
+  if (!button) return;
+  try {
+    await openChart({ symbol: button.dataset.shadowChart, live: true });
+  } catch (error) {
+    notify(error.message, true);
+  }
+});
