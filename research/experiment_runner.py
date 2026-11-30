@@ -268,6 +268,7 @@ class ExperimentRunner:
                 "experiment_id": exp_id,
                 "dataset_id": store.bundle.dataset_id,
                 "dataset_kind": store.bundle.kind,
+                "dataset_source": store.bundle.source,
                 "trial_count": len(candidates),
                 "holdout_metrics": verdict.holdout_result.metrics,
                 "regime_performance": verdict.holdout_result.regime_performance,

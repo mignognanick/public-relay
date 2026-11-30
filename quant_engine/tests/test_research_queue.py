@@ -7,7 +7,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from quant_engine.backtesting.data import Bar, ET, csv_text, dataset_payload, demo_csv
+from quant_engine.backtesting.data import Bar, ET, csv_text, dataset_payload, demo_csv, parse_csv
 from quant_engine.backtesting.engine import implementation_hash
 from quant_engine.backtesting.execution import execute_run
 from quant_engine.backtesting.models import RunRequest
@@ -463,3 +463,185 @@ def test_ai_mapping_survives_data_preparation_interruption(setup, monkeypatch):
     assert completed["status"] == "completed" and len(calls) == 1
     rec = later.store.list(*WHO, "recommendation")[0]["payload"]
     assert rec["estimated_cost_usd"] is None and "Token usage" in rec["cost_basis"]
+
+
+def test_symbol_extraction_supports_etfs_and_large_caps_without_spy_fallback():
+    cases = [
+        ("Bullish IWM opening range breakout", "orb_bull", "IWM"),
+        ("Bearish DIA VWAP pullback", "vwap_bear", "DIA"),
+        ("Test bullish $XLF ORB", "orb_bull", "XLF"),
+        ("Test bearish aapl vwap pullback", "vwap_bear", "AAPL"),
+        ("Bullish NVDA opening range breakout", "orb_bull", "NVDA"),
+        ("TEST BULLISH QQQ ORB", "orb_bull", "QQQ"),
+    ]
+    for text, expected_template, expected_symbol in cases:
+        res = rules(text)
+        assert res.template == expected_template, text
+        assert res.symbol == expected_symbol, text
+
+    # Unsupported, missing, or multiple symbols must NEVER silently substitute SPY
+    rejected_cases = [
+        ("Bullish GME opening range breakout", "GME"),
+        ("Bearish $FAKE VWAP pullback", "FAKE"),
+        ("Bullish XYZQ ORB", "XYZQ"),
+        ("bullish arkk orb", "No supported symbol"),
+        ("Bullish opening range breakout", "No supported symbol"),
+        ("Bullish SPY and IWM ORB", "Multiple symbols"),
+        ("Bullish IWM and GME ORB", "GME"),
+    ]
+    for text, expected_fragment in rejected_cases:
+        res = rules(text)
+        assert res.template == "unsupported", text
+        assert res.symbol is None, text
+        assert expected_fragment in res.explanation, (text, res.explanation)
+
+
+def test_queue_executes_iwm_and_dia_and_rejects_unsupported_symbol(setup):
+    _, db, svc = setup
+    iwm_id, iwm_payload = dataset_payload(
+        demo_csv(), "IWM", "Disposable IWM fixture", "historical", calendar_verified=True
+    )
+    svc.research.append(*WHO, "dataset", iwm_id, iwm_payload)
+
+    iwm_job = Idea(request_id=uuid4(), text="Bullish IWM opening range breakout")
+    svc.enqueue(WHO, iwm_job)
+    iwm_res = svc.next(WHO)
+    assert iwm_res["status"] == "completed", iwm_res
+    assert iwm_res["plan"]["interpretation"]["symbol"] == "IWM"
+    assert iwm_res["plan"]["dataset"]["symbol"] == "IWM"
+
+    # Unsupported symbol must block cleanly without creating a strategy or substituting SPY
+    before_strategies = len(db.read(*WHO)[0].strategies)
+    bad_job = Idea(request_id=uuid4(), text="Bullish XYZQ opening range breakout")
+    svc.enqueue(WHO, bad_job)
+    bad_res = svc.next(WHO)
+    assert bad_res["status"] == "blocked"
+    assert "XYZQ" in bad_res["result"]["reason"]
+    assert len(db.read(*WHO)[0].strategies) == before_strategies
+
+    # Alpaca auto-import works for DIA when keys and history client are configured
+    bars = [
+        {
+            "t": b.start.isoformat(),
+            "o": str(b.o),
+            "h": str(b.h),
+            "l": str(b.l),
+            "c": str(b.c),
+            "v": str(b.volume),
+        }
+        for b in parse_csv(demo_csv())
+    ]
+    sessions = sorted({r["t"][:10] for r in bars})
+
+    def alpaca_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/v2/calendar":
+            return httpx.Response(200, json=[{"date": d, "open": "09:30", "close": "16:00"} for d in sessions])
+        assert req.url.params["symbols"] == "DIA"
+        return httpx.Response(200, json={"bars": {"DIA": bars}, "next_page_token": None})
+
+    dia_svc = QueueService(
+        db,
+        {"ALPACA_PAPER_KEY_ID": "fake-key", "ALPACA_PAPER_SECRET_KEY": "fake-secret"},
+        history_client=httpx.Client(transport=httpx.MockTransport(alpaca_handler)),
+    )
+    dia_job = Idea(request_id=uuid4(), text="Bearish DIA VWAP pullback")
+    dia_svc.enqueue(WHO, dia_job)
+    dia_res = dia_svc.next(WHO)
+    assert dia_res["status"] == "completed", dia_res
+    assert dia_res["plan"]["interpretation"]["symbol"] == "DIA"
+    assert dia_res["plan"]["interpretation"]["template"] == "vwap_bear"
+    assert dia_res["plan"]["dataset"]["symbol"] == "DIA"
+
+
+def test_holdout_reservation_and_reuse_tracked_per_symbol_and_template(setup):
+    _, _, svc = setup
+    for sym in ("SPY", "IWM"):
+        did, payload = dataset_payload(
+            demo_csv(), sym, f"Disposable {sym} fixture", "historical", calendar_verified=True
+        )
+        svc.research.append(*WHO, "dataset", did, payload)
+
+    # 1. SPY orb_bull -> fresh reservation
+    svc.enqueue(WHO, Idea(request_id=uuid4(), text="Bullish SPY opening range breakout"))
+    r1 = svc.next(WHO)
+    assert r1["status"] == "completed"
+    assert r1["plan"]["holdout_reused"] is False
+
+    # 2. SPY orb_bull again -> reused!
+    svc.enqueue(WHO, Idea(request_id=uuid4(), text="Bullish SPY opening range breakout"))
+    r2 = svc.next(WHO)
+    assert r2["status"] == "completed"
+    assert r2["plan"]["holdout_reused"] is True
+    assert any("already reserved" in reason for reason in r2["result"]["validation_reasons"])
+
+    # 3. SPY vwap_bull (same symbol, different template) -> fresh reservation!
+    svc.enqueue(WHO, Idea(request_id=uuid4(), text="Bullish SPY VWAP pullback"))
+    r3 = svc.next(WHO)
+    assert r3["status"] == "completed"
+    assert r3["plan"]["holdout_reused"] is False
+
+    # 4. IWM orb_bull (different symbol, same template) -> fresh reservation!
+    svc.enqueue(WHO, Idea(request_id=uuid4(), text="Bullish IWM opening range breakout"))
+    r4 = svc.next(WHO)
+    assert r4["status"] == "completed"
+    assert r4["plan"]["holdout_reused"] is False
+
+    # 5. IWM orb_bull again -> reused!
+    svc.enqueue(WHO, Idea(request_id=uuid4(), text="Bullish IWM opening range breakout"))
+    r5 = svc.next(WHO)
+    assert r5["status"] == "completed"
+    assert r5["plan"]["holdout_reused"] is True
+
+
+def test_ai_interpreter_accepts_iwm_and_rejects_unsupported_symbol():
+    cfg = {"QE_CIO_ENABLED": "true", "QE_CIO_API_KEY": "fake", "QE_CIO_MODEL": "test"}
+
+    ok_http = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda r: httpx.Response(
+                200,
+                json={
+                    "status": "completed",
+                    "output": [
+                        {
+                            "type": "message",
+                            "content": [
+                                {
+                                    "type": "output_text",
+                                    "text": '{"template":"orb_bull","symbol":"IWM","explanation":"IWM ORB baseline"}',
+                                }
+                            ],
+                        }
+                    ],
+                    "usage": {"total_tokens": 25},
+                },
+            )
+        )
+    )
+    res, _ = interpret("Bullish IWM ORB", cfg, ok_http)
+    assert res.template == "orb_bull" and res.symbol == "IWM"
+
+    bad_sym_http = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda r: httpx.Response(
+                200,
+                json={
+                    "status": "completed",
+                    "output": [
+                        {
+                            "type": "message",
+                            "content": [
+                                {
+                                    "type": "output_text",
+                                    "text": '{"template":"orb_bull","symbol":"XYZQ","explanation":"Invalid ticker"}',
+                                }
+                            ],
+                        }
+                    ],
+                },
+            )
+        )
+    )
+    with pytest.raises(ValueError):
+        interpret("Bullish XYZQ ORB", cfg, bad_sym_http)
+

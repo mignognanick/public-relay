@@ -100,8 +100,11 @@ class DailyAlphaReturn:
 class AlphaRegistry:
     """In-memory / serializable registry of versioned alphas and daily return series."""
 
-    def __init__(self) -> None:
+    def __init__(self, initial_versions: Mapping[str, int] | None = None) -> None:
         self._versions: dict[tuple[str, int], AlphaDefinition] = {}
+        self._initial_versions: dict[str, int] = {
+            str(aid): max(0, int(ver)) for aid, ver in (initial_versions or {}).items()
+        }
         self._returns: dict[tuple[str, int], dict[str, DailyAlphaReturn]] = {}
         self._approvals: list[dict[str, object]] = []
         self._allocations: list[dict[str, object]] = []
@@ -122,7 +125,8 @@ class AlphaRegistry:
         metadata: Mapping[str, Any] | None = None,
     ) -> AlphaDefinition:
         existing_versions = [v for (aid, v) in self._versions if aid == alpha_id]
-        next_ver = (max(existing_versions) + 1) if existing_versions else 1
+        base_ver = self._initial_versions.get(alpha_id, 0)
+        next_ver = (max(existing_versions) + 1) if existing_versions else (base_ver + 1)
         spec_hash = canonical_hash(
             {
                 "alpha_id": alpha_id,
@@ -186,6 +190,16 @@ class AlphaRegistry:
             target_ver = latest.version
         rows = self._returns.get((alpha_id, target_ver), {})
         return {d: rows[d].net_return for d in sorted(rows)}
+
+    def daily_return_rows(self, alpha_id: str, version: int | None = None) -> list[DailyAlphaReturn]:
+        target_ver = version
+        if target_ver is None:
+            latest = self.latest(alpha_id)
+            if latest is None:
+                return []
+            target_ver = latest.version
+        rows = self._returns.get((alpha_id, target_ver), {})
+        return [rows[d] for d in sorted(rows)]
 
     def all_latest_returns(self) -> dict[str, dict[str, Decimal]]:
         return {defn.alpha_id: self.daily_net_returns(defn.alpha_id, defn.version) for defn in self.list_latest()}

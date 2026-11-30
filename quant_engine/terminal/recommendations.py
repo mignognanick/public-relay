@@ -11,6 +11,7 @@ from quant_engine.backtesting.models import Parameters, RunRequest
 from quant_engine.backtesting.store import ResearchStore
 from quant_engine.dashboard.domain import Command, transition
 from quant_engine.dashboard.store import Conflict
+from quant_engine.research_queue.planner import extract_symbols
 
 AGENTS = ["market", "research", "investment", "alpha", "tax", "risk"]
 
@@ -76,15 +77,29 @@ def research_proposal(text, state, version, research_store, who):
         ),
         None,
     )
-    symbol = "QQQ" if "qqq" in lower else "SPY"
-    datasets = [
-        d
-        for d in research_store.list(*who, "dataset")
-        if d["payload"]["meta"]["kind"] == "historical"
-        and d["payload"]["meta"]["symbol"] == symbol
-    ]
+    supported_syms, unsupported_syms = extract_symbols(text)
+    symbol = supported_syms[0] if len(supported_syms) == 1 and not unsupported_syms else ""
+    datasets = (
+        [
+            d
+            for d in research_store.list(*who, "dataset")
+            if d["payload"]["meta"]["kind"] == "historical"
+            and d["payload"]["meta"]["symbol"] == symbol
+        ]
+        if symbol
+        else []
+    )
     blocked = None
-    if not template:
+    if unsupported_syms:
+        blocked = (
+            f"Unsupported symbol(s): {', '.join(unsupported_syms)}. "
+            "Specify one supported US equity/ETF ticker; no fallback symbol was substituted."
+        )
+    elif len(supported_syms) > 1:
+        blocked = f"Multiple symbols specified ({', '.join(supported_syms)}). Specify one symbol per research proposal."
+    elif not symbol:
+        blocked = "Specify one supported US equity/ETF symbol (for example SPY, QQQ, IWM, DIA) in your research idea."
+    elif not template:
         blocked = "This idea needs an executable specification. Links and code are retained as untrusted research input; they are not fetched or executed."
     elif not strategy:
         blocked = "Register the matching ORB/VWAP day-trading strategy in the advanced research tools first."

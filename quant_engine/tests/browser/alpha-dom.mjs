@@ -55,13 +55,18 @@ await until(() => find('[data-alpha="run-cycle"]'));
 assert.match(find("#content").textContent, /151 Trading Strategies/);
 assert.match(find("#content").textContent, /Research experiment queue/);
 
-// Run controlled research cycle on synthetic demo
+// Run controlled research cycle (without Alpaca keys, defaults to synthetic_demo fallback)
 const runForm = find('[data-alpha="run-cycle"]');
+assert.ok(runForm.elements.dataset_mode, "Dataset mode selector missing");
+assert.equal(runForm.elements.dataset_mode.value, "synthetic_demo");
+assert.ok(runForm.elements.lookback_days, "Lookback input missing");
 runForm.elements.max_trials_per_hypothesis.value = "1";
 submit(runForm);
 await until(() => find("table.heatmap"));
 
 const bodyText = find("#content").textContent;
+assert.match(bodyText, /Latest dataset:/);
+assert.match(bodyText, /Synthetic demo/);
 assert.match(bodyText, /Strategy correlation heatmap/);
 assert.match(bodyText, /Ensemble performance/);
 assert.match(bodyText, /V3 · Kakushadze–Yu Alpha Combo \(Research Only\)/);

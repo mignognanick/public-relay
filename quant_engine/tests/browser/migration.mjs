@@ -478,6 +478,118 @@ console.log(
   "Research queue migration: pending jobs, owner isolation, immutable records and anonymous denial passed.",
 );
 
+await db.exec("reset role");
+await db.exec(
+  readFileSync(
+    "supabase/migrations/20261130050000_alpha_center_schema_alignment.sql",
+    "utf8",
+  ),
+);
+await db.exec(
+  `set role authenticated; set request.jwt.claim.sub='${owner}'; set request.jwt.claims='{}';`,
+);
+await db.query(
+  "insert into public.qe_research_hypotheses(owner,hypothesis_id,source_id,title,thesis,portfolio,strategy_key,status,param_grid,formula_verified,causality_verified,experiment_id,step_log) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+  [
+    owner,
+    "hyp-aligned-1",
+    "ks_8_1_hp_filter",
+    "Aligned HP Trend",
+    "Schema aligned hypothesis",
+    "swing",
+    "hp_trend_filter",
+    "rejected",
+    JSON.stringify([{ lamb: 1600 }]),
+    true,
+    true,
+    "exp-aligned-1",
+    JSON.stringify(["1. Selected", "2. Verified"]),
+  ],
+);
+await db.query(
+  "insert into public.qe_alpha_definitions(owner,alpha_id,version,name,strategy_key,source_id,portfolio,deployment_status,spec_hash,approved_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+  [
+    owner,
+    "hp_spy",
+    2,
+    "Hodrick-Prescott Trend Filter",
+    "hp_trend_filter",
+    "ks_8_1_hp_filter",
+    "swing",
+    "rejected",
+    "c".repeat(64),
+    null,
+  ],
+);
+await db.query(
+  "insert into public.qe_experiment_results(owner,experiment_id,hypothesis_id,alpha_id,alpha_version,strategy_key,source_id,dataset_id,dataset_kind,dataset_source,status,trial_count,selected_params,trials_tested,verdict,compute_seconds,error) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
+  [
+    owner,
+    "exp-failed-early",
+    "hyp-aligned-1",
+    "hp_spy",
+    null,
+    "hp_trend_filter",
+    "ks_8_1_hp_filter",
+    "ds-2",
+    "historical",
+    "Alpaca historical IEX daily bars",
+    "failed",
+    1,
+    JSON.stringify({}),
+    JSON.stringify([]),
+    null,
+    0.25,
+    "Insufficient sessions",
+  ],
+);
+await db.query(
+  "insert into public.qe_alpha_state_snapshots(owner,snapshot_id,kind,payload) values ($1,$2,$3,$4)",
+  [owner, "budget-test-1", "budget", JSON.stringify({ max_experiments: 5 })],
+);
+await assert.rejects(
+  () =>
+    db.query(
+      "insert into public.qe_alpha_state_snapshots(owner,snapshot_id,kind,payload) values ($1,$2,$3,$4)",
+      [owner, "bad-kind-1", "unknown_kind", JSON.stringify({})],
+    ),
+  /check constraint/i,
+);
+await assert.rejects(
+  () => db.exec("update public.qe_alpha_state_snapshots set payload='{}'"),
+  /permission denied/i,
+);
+await assert.rejects(
+  () => db.exec("delete from public.qe_alpha_state_snapshots"),
+  /permission denied/i,
+);
+await db.exec(
+  "set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002'",
+);
+assert.equal(
+  (await db.query("select * from public.qe_alpha_state_snapshots")).rows.length,
+  0,
+);
+await db.exec(
+  `set request.jwt.claim.sub='${owner}'; set request.jwt.claims='{"is_anonymous":true}';`,
+);
+await assert.rejects(
+  () =>
+    db.query(
+      "insert into public.qe_alpha_state_snapshots(owner,snapshot_id,kind,payload) values ($1,$2,$3,$4)",
+      [owner, "anon-snap", "budget", JSON.stringify({})],
+    ),
+  /row-level security/i,
+);
+await db.exec("reset role; set role anon");
+await assert.rejects(
+  () => db.exec("select * from public.qe_alpha_state_snapshots"),
+  /permission denied/i,
+);
+console.log(
+  "Alpha schema alignment migration: new columns, nullable failed alpha_version, snapshot RLS and append-only grants passed.",
+);
+
 await db.close();
 console.log(
   "Migration: ownership, RLS, append-only audit, version conflicts, anonymous denial and PAPER constraint passed.",

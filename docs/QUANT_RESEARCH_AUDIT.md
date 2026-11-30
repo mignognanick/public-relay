@@ -17,9 +17,9 @@ The extra software stays out of the production app. Running it costs no added da
 | Live relay | `api/index.py`, `app.py` | TradingView alerts, Public.com live PremarketES book, Alpaca paper orders, Supabase state. Not modified. |
 | Independent risk engine | `quant_engine/risk/` | Decimal limits, atomic risk reservation, latched loss lockouts, persistent kill switch. Entries fail closed. Protective exits are not blocked by entry limits. |
 | Dashboard | `quant_engine/dashboard/` | Sign-in, planning state, Tax Center, manual regime controls, read-only Alpaca paper and Public.com account views. |
-| Strategy Lab backtests | `quant_engine/backtesting/` | Four share templates (bull/bear opening-range breakout, bull/bear VWAP pullback) for SPY and QQQ five-minute bars. One parameter set per run. Development date is chosen by the user; the rest is held out. |
+| Strategy Lab backtests | `quant_engine/backtesting/` | Four share templates (bull/bear opening-range breakout, bull/bear VWAP pullback) across supported US equities/ETFs (SPY, QQQ, IWM, DIA, major sector ETFs, and liquid large caps) on five-minute bars. One parameter set per run. Development date is chosen by the user; the rest is held out. |
 | Daily research library | `research/` | Five book strategies, point-in-time feature store, causal next-open simulator, purged walk-forward, reserved holdout, trial count. |
-| Alpha Center | `alpha/`, dashboard Alpha Center | Registry, correlation, three allocation methods, ensemble report, experiment queue, authenticated budget and allocation controls. |
+| Alpha Center | `alpha/`, dashboard Alpha Center | Registry, correlation, three allocation methods, ensemble report, experiment queue, authenticated budget and allocation controls. Supports real daily Alpaca IEX market data (default when paper keys are configured; 8-ETF liquid default universe `SPY, QQQ, IWM, DIA, XLF, XLK, XLE, XLV`, configurable 90–730 day lookback, 15-minute TTL cache) with labeled synthetic fallback otherwise. Persists to Supabase via `20261126230000_quant_alpha_research.sql` + `20261130050000_alpha_center_schema_alignment.sql` (upserting `qe_academic_sources` before hypotheses/alphas and storing operational state in `qe_alpha_state_snapshots`). |
 | Research loop | `research/orchestrator.py` | Seven-step loop with experiment, time, and AI-spend caps. It does not call an outside model. It cannot approve paper or live trading. |
 
 ### Incomplete on purpose
@@ -52,8 +52,11 @@ The extra software stays out of the production app. Running it costs no added da
 
 - Synthetic daily bars from `generate_synthetic_us_equity_dataset`. Labeled synthetic. Not evidence.
 - Caller-supplied daily OHLCV CSV via `load_daily_bars` or `parse_daily_ohlcv_csv`.
-- Dashboard Alpaca **paper** IEX bars for SPY/QQQ, at most 180 calendar days per request, single venue. The new adapter does not call Alpaca.
-- No options chain, no consolidated tape, no news archive wired to this adapter.
+- Dashboard Alpaca **paper** IEX bars:
+  - Five-minute bars (at most 180 calendar days per request, single venue) for Strategy Lab and Research Queue across the supported US equity/ETF whitelist (`SPY`, `QQQ`, `IWM`, `DIA`, major sector ETFs, and liquid large caps).
+  - Daily split-adjusted multi-symbol bars (`1Day`, `feed=iex`, 90–730 calendar days lookback, default 365 days over `SPY, QQQ, IWM, DIA, XLF, XLK, XLE, XLV`) for Alpha Center research cycles (`dataset_mode="alpaca_iex"` or `"auto"` when `ALPACA_PAPER_KEY_ID` / `ALPACA_PAPER_SECRET_KEY` are configured). Read-only GET, never places orders, never auto-promotes, and clearly labels every result with its data source.
+- The VectorBT adapter does not call Alpaca.
+- No options chain, no consolidated tape, no news archive wired to this adapter (Bernoulli NB sentiment stays flat when no headlines are supplied).
 
 ### Who is allowed to trade
 

@@ -152,7 +152,7 @@ def create_app(store=None, env=None, client=None, brokers_client=None, history_c
     app.include_router(research_routes)
     run_research = next(route.endpoint for route in research_routes.routes if route.path == "/api/research/runs" and "POST" in route.methods)
     app.include_router(terminal_router(database, identity, config, run_research, history_client))
-    app.include_router(alpha_router(database, identity))
+    app.include_router(alpha_router(database, identity, config=config, history_client=history_client))
     app.include_router(shadow_router(database, identity, config, history_client, cio_client))
     app.include_router(queue_router(database, identity, config, history_client, cio_client))
 
