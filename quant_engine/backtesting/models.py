@@ -3,7 +3,9 @@ from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from quant_engine.backtesting.symbols import validate_research_symbol
 
 
 class Model(BaseModel):
@@ -34,13 +36,23 @@ class RunRequest(Model):
 
 
 class Upload(Model):
-    symbol: Literal['SPY', 'QQQ']
+    symbol: str = Field(min_length=1, max_length=10)
     source: str = Field(min_length=3, max_length=300)
     kind: Literal['historical', 'synthetic'] = 'historical'
     csv: str = Field(min_length=1, max_length=3000000)
 
+    @field_validator('symbol')
+    @classmethod
+    def check_symbol(cls, value: str) -> str:
+        return validate_research_symbol(value)
+
 
 class AlpacaImport(Model):
-    symbol: Literal['SPY', 'QQQ']
+    symbol: str = Field(min_length=1, max_length=10)
     start: date
     end: date
+
+    @field_validator('symbol')
+    @classmethod
+    def check_symbol(cls, value: str) -> str:
+        return validate_research_symbol(value)

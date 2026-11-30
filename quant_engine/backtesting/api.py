@@ -8,6 +8,7 @@ from quant_engine.backtesting.engine import ENGINE_VERSION, RULES, TEMPLATES
 from quant_engine.backtesting.execution import execute_run
 from quant_engine.backtesting.models import AlpacaImport, RunRequest, Upload
 from quant_engine.backtesting.store import ResearchStore
+from quant_engine.backtesting.symbols import SUPPORTED_RESEARCH_SYMBOLS
 from quant_engine.dashboard.store import Conflict
 
 
@@ -27,7 +28,7 @@ def router(database, identity, config, history_client=None):
 
     @api.get('/catalog')
     def catalog(who=Depends(identity)):
-        return {'templates':TEMPLATES,'rules':RULES,'engine_version':ENGINE_VERSION}
+        return {'templates':TEMPLATES,'rules':RULES,'engine_version':ENGINE_VERSION,'symbols':list(SUPPORTED_RESEARCH_SYMBOLS)}
 
     @api.get('/datasets')
     def datasets(who=Depends(identity)):

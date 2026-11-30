@@ -250,3 +250,23 @@ def test_gap_loss_locks_future_entries_and_still_exits():
     assert D(result['trades'][0]['net_pnl']) < -2000
     assert len(result['trades']) == 1  # Weekly kill remains latched even in later weeks.
     assert result['rejected_entries']
+
+
+def test_supported_symbols_in_catalog_upload_and_alpaca(api):
+    client, _ = api
+    catalog = client.get('/api/research/catalog').json()
+    for sym in ('SPY', 'QQQ', 'IWM', 'DIA', 'XLF', 'AAPL', 'NVDA'):
+        assert sym in catalog['symbols']
+    iwm_res = client.post(
+        '/api/research/datasets',
+        json={'symbol': 'IWM', 'source': 'Synthetic IWM test CSV', 'kind': 'synthetic', 'csv': demo_csv()},
+    )
+    assert iwm_res.status_code == 200, iwm_res.text
+    assert iwm_res.json()['symbol'] == 'IWM'
+    bad_res = client.post(
+        '/api/research/datasets',
+        json={'symbol': 'XYZQ', 'source': 'Unsupported ticker CSV', 'kind': 'synthetic', 'csv': demo_csv()},
+    )
+    assert bad_res.status_code == 422
+    assert 'Unsupported symbol' in bad_res.text
+

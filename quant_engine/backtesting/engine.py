@@ -31,7 +31,7 @@ RULES = {
 
 def implementation_hash():
     root = Path(__file__).parents[1]
-    paths = [Path(__file__), Path(__file__).with_name('data.py'), Path(__file__).with_name('models.py')]
+    paths = [Path(__file__), Path(__file__).with_name('data.py'), Path(__file__).with_name('models.py'), Path(__file__).with_name('symbols.py')]
     paths += sorted((root / 'risk').glob('*.py'))
     digest = hashlib.sha256()
     for path in paths:

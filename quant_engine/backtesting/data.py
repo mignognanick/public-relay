@@ -8,6 +8,8 @@ from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
+from quant_engine.backtesting.symbols import validate_research_symbol
+
 ET = ZoneInfo('America/New_York')
 MAX_BARS = 25000
 MAX_CSV_BYTES = 3000000
@@ -97,8 +99,9 @@ def parse_csv(text, now=None):
 
 
 def dataset_payload(text, symbol, source, kind='historical', calendar_verified=False):
-    if symbol not in ('SPY', 'QQQ') or kind not in ('historical', 'synthetic'):
-        raise ValueError('Supported symbols are SPY/QQQ and kinds historical/synthetic')
+    symbol = validate_research_symbol(symbol)
+    if kind not in ('historical', 'synthetic'):
+        raise ValueError('Supported dataset kinds are historical and synthetic')
     if not source.strip() or len(source) > 300:
         raise ValueError('A source description of at most 300 characters is required')
     bars = parse_csv(text)

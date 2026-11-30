@@ -283,7 +283,7 @@ class QueueService:
         usage = None
         if body.use_ai:
             interpretation, usage = self.ai_interpretation(who, id, body.text)
-        if interpretation.template == "unsupported":
+        if interpretation.template == "unsupported" or not interpretation.symbol:
             raise ValueError(interpretation.explanation)
         dataset = self.select_dataset(who, body, interpretation.symbol)
         dates = sorted({b.day for b in parse_csv(dataset["payload"]["csv"])})
@@ -302,6 +302,7 @@ class QueueService:
         observed = len(trials) >= 100 or any(
             t["id"] != id
             and t["payload"]["dataset"]["symbol"] == interpretation.symbol
+            and t["payload"]["request"]["template"] == interpretation.template
             and t["payload"]["request"]["split_date"] < holdout[-1]
             and t["payload"]["dataset"]["end"] >= holdout[0]
             for t in trials
@@ -315,7 +316,14 @@ class QueueService:
                 raise ValueError("Strategy registry limit reached")
             reservations = (
                 [
-                    ("research-holdout:" + interpretation.symbol + ":" + month)
+                    (
+                        "research-holdout:"
+                        + interpretation.symbol
+                        + ":"
+                        + interpretation.template
+                        + ":"
+                        + month
+                    )
                     for month in sorted({d[:7] for d in holdout})
                 ]
                 if dataset["payload"]["meta"]["kind"] == "historical"

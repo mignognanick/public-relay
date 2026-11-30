@@ -10,6 +10,7 @@ from pydantic import Field, StrictBool
 from quant_engine.backtesting.engine import TEMPLATES
 from quant_engine.backtesting.models import Model, Parameters
 from quant_engine.backtesting.store import ResearchStore
+from quant_engine.backtesting.symbols import SUPPORTED_RESEARCH_SYMBOL_SET
 from quant_engine.dashboard.store import Conflict
 from quant_engine.shadow.agents import market_agent, research_agent, risk_agent
 from quant_engine.shadow.cio import configured, summarize
@@ -112,8 +113,8 @@ class ShadowService:
                 "Choose a matching, non-archived day-trading ORB/VWAP strategy"
             )
         symbol = trial["payload"]["dataset"]["symbol"]
-        if symbol not in ("SPY", "QQQ"):
-            raise ValueError("Only SPY and QQQ shadow observation are supported")
+        if symbol not in SUPPORTED_RESEARCH_SYMBOL_SET:
+            raise ValueError(f"Unsupported shadow observation symbol: {symbol}")
         params = Parameters.model_validate(request["parameters"])
         bucket = int(now.timestamp()) // 300
         id = digest([strategy.id, version, bucket])
