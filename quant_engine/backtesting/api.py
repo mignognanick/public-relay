@@ -79,6 +79,16 @@ def router(database, identity, config, history_client=None):
             raise HTTPException(404,'Result not found; trial may be incomplete')
         return record
 
+    @api.get('/runs/{record_id}/paper-context')
+    def paper_context(record_id: str, who=Depends(identity)):
+        trial = store.get(*who, 'trial', record_id)
+        result = store.get(*who, 'result', record_id)
+        if not trial or not result:
+            raise HTTPException(404, 'Completed owned research run required')
+        state, version = database.read(*who)
+        return {'owner': who[0], 'version': version,
+                'state': state.model_dump(mode='json'), 'trial': trial, 'result': result}
+
     @api.post('/runs')
     def run(body: RunRequest, who=Depends(identity)):
         return execute_run(database, store, body, who)

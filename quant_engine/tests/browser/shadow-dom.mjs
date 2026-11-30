@@ -88,7 +88,7 @@ await until(() =>
   q("#shadow-panel").textContent.includes("Market: unavailable"),
 );
 assert.match(q("#shadow-panel").textContent, /Synthetic|synthetic/);
-assert.match(q("#shadow-panel").textContent, /Execution remains disconnected/);
+assert.match(q("#shadow-panel").textContent, /Shadow mode does not place orders/);
 assert.match(q("#shadow-panel").textContent, /Reconciled account/);
 const first = await request("/api/shadow/status");
 const version = (await request("/api/state")).version;

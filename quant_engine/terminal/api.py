@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from quant_engine.backtesting.data import parse_csv, timestamp
 from quant_engine.backtesting.models import RunRequest
 from quant_engine.terminal.charts import live_bars, projection, research_events
+from quant_engine.paper.telemetry import WorkerReport, execution_status
 from quant_engine.terminal.models import AgentMemo, Decision, Intent, VisualEvent
 from quant_engine.terminal.recommendations import (
     AGENTS,
@@ -72,7 +73,7 @@ def router(database, identity, config, run_research, history_client=None):
         return {
             "recommendations": recs,
             "agents": agents,
-            "execution": {"status": "disconnected", "acknowledged_version": None},
+            "execution": execution_status(store, who, database.read(*who)[1], now),
             "planner": "deterministic_fallback",
             "model_connected": False,
             "streaming": "polling_available_when_market_provider_connected",
@@ -112,6 +113,21 @@ def router(database, identity, config, run_research, history_client=None):
             RunRequest.model_validate({"request_id": id, **rec["action"]["request"]}),
             who,
         )
+
+    @api.post("/paper-worker/report")
+    def worker_report(body: WorkerReport, who=Depends(identity)):
+        now = datetime.now(timezone.utc)
+        if body.observed_at.tzinfo is None or not timedelta(0) <= now - body.observed_at <= timedelta(seconds=60):
+            raise HTTPException(422, "Worker report must be timestamped within the last minute")
+        payload = body.model_dump(mode="json")
+        existing = store.get(*who, "heartbeat", str(body.id))
+        if existing:
+            if existing["parent"] != "paper_execution" or existing["payload"] != payload:
+                raise Conflict()
+        else:
+            store.commit(*who, [{"kind": "heartbeat", "id": str(body.id),
+                                "parent": "paper_execution", "payload": payload}])
+        return {"received": True, "execution_authorized": False}
 
     @api.post("/agents/memos")
     def memo(body: AgentMemo, who=Depends(identity)):
