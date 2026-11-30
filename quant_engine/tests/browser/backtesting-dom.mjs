@@ -45,6 +45,13 @@ await until(() => !find("#workspace").hidden);
   .click();
 find("[data-research-action=load]").click();
 await until(() => find("[data-research-action=demo]"));
+const alpacaLookback = find('[data-research="alpaca"] [name="lookback_days"]');
+assert.ok(alpacaLookback, "Alpaca import form should expose lookback_days");
+assert.deepEqual(
+  [...alpacaLookback.options].map((o) => o.value),
+  ["30", "60", "90", "120", "180"],
+);
+assert.equal(alpacaLookback.value, "60");
 find("[data-research-action=demo]").click();
 await until(() => find("[name=dataset_id] option"));
 const originalVersion = find("#version").textContent;

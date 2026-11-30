@@ -237,6 +237,7 @@ document.addEventListener("submit", async (e) => {
         request_id: f.dataset.requestId || crypto.randomUUID(),
         text: values.text,
         dataset_id: values.dataset_id || null,
+        lookback_days: Number(values.lookback_days || 60),
         use_ai: !!f.elements.use_ai?.checked,
         allow_import: !!f.elements.allow_import?.checked,
       };
@@ -365,7 +366,11 @@ document.addEventListener("click", async (e) => {
 let researchQueueTimer;
 function automaticResearchForm() {
   const datasets = terminal.queue?.datasets || [];
-  return `<form data-terminal="research-queue"><label for="research-idea">Trading idea</label><textarea id="research-idea" name="text" required minlength="3" maxlength="4000" rows="3" placeholder="Test a bullish SPY opening range breakout"></textarea><button class="primary-go">Research this idea ↗</button><p class="muted">One fixed-default ORB/VWAP trial. Evidence and research stages update automatically. No paper promotion or orders.</p><details><summary>Data, AI & research limits</summary><label>Dataset<select name="dataset_id"><option value="">Automatic · latest owned historical data</option>${datasets.map((d) => `<option value="${escapeHTML(d.id)}">${escapeHTML(d.symbol + " · " + d.kind + " · " + d.start + " to " + d.end)}</option>`).join("")}</select></label><label class="check-label"><input type="checkbox" name="allow_import" checked>Import 60 days using existing IEX access if no historical dataset is saved</label>${terminal.queue?.ai_configured ? `<label class="check-label"><input type="checkbox" name="use_ai">Send this idea to OpenAI for optional paid template interpretation (cost unknown; <span id="research-ai-allowance">${escapeHTML(aiAllowanceText(terminal.queue))}</span>)</label>` : "<p>Optional AI interpretation is not configured. Supported ideas use explicit template rules.</p>"}<p>12 jobs per UTC day; one trial per job; no parameter search. Unsupported ideas stop with an explanation. Synthetic datasets never qualify research.</p></details></form>`;
+  const lookbackChoices = terminal.queue?.allowed_lookback_days?.length
+    ? terminal.queue.allowed_lookback_days
+    : [30, 60, 90, 120, 180];
+  const defaultLookback = Number(terminal.queue?.default_lookback_days ?? 60);
+  return `<form data-terminal="research-queue"><label for="research-idea">Trading idea</label><textarea id="research-idea" name="text" required minlength="3" maxlength="4000" rows="3" placeholder="Test a bullish SPY opening range breakout"></textarea><button class="primary-go">Research this idea ↗</button><p class="muted">One fixed-default ORB/VWAP trial. Evidence and research stages update automatically. No paper promotion or orders.</p><details><summary>Data, AI & research limits</summary><label>Dataset<select name="dataset_id"><option value="">Automatic · latest owned historical data</option>${datasets.map((d) => `<option value="${escapeHTML(d.id)}">${escapeHTML(d.symbol + " · " + d.kind + " · " + d.start + " to " + d.end)}</option>`).join("")}</select></label><label>Import lookback (calendar days)<select name="lookback_days">${lookbackChoices.map((days) => `<option value="${escapeHTML(days)}"${Number(days) === defaultLookback ? " selected" : ""}>${escapeHTML(days)} days${Number(days) === defaultLookback ? " (default)" : ""}</option>`).join("")}</select></label><label class="check-label"><input type="checkbox" name="allow_import" checked>Import <span data-research-lookback-label>${escapeHTML(defaultLookback)}</span> days using existing IEX access if no saved historical dataset covers that lookback</label>${terminal.queue?.ai_configured ? `<label class="check-label"><input type="checkbox" name="use_ai">Send this idea to OpenAI for optional paid template interpretation (cost unknown; <span id="research-ai-allowance">${escapeHTML(aiAllowanceText(terminal.queue))}</span>)</label>` : "<p>Optional AI interpretation is not configured. Supported ideas use explicit template rules.</p>"}<p>12 jobs per UTC day; one trial per job; no parameter search. Up to 180 calendar days (25,000 bars / 3 MB cap). Unsupported ideas stop with an explanation. Synthetic datasets never qualify research.</p></details></form>`;
 }
 function researchQueuePanel() {
   return `<section class="card"><div class="row"><h2>Research progress</h2><button class="secondary" type="button" data-queue-refresh>Refresh progress</button></div><div id="research-queue-list">${researchQueueRows()}</div><p id="research-queue-error" role="alert"></p><details><summary>Background worker setup</summary><p>The page starts your submitted job automatically. A persistent worker recovers interrupted jobs and processes queued work when the browser is closed. Worker: ${escapeHTML(terminal.queue?.worker_status || "not observed")}.</p><code>python -m quant_engine.research_queue.worker</code><p>Set QE_RESEARCH_TOKEN privately to your development owner session. Paper promotion remains a separate human approval.</p></details></section>`;
@@ -452,6 +457,15 @@ document.addEventListener("click", async (e) => {
 document.addEventListener("input", (e) => {
   const form = e.target.closest('[data-terminal="research-queue"]');
   if (form) delete form.dataset.requestId;
+});
+document.addEventListener("change", (e) => {
+  const form = e.target.closest('[data-terminal="research-queue"]');
+  if (!form) return;
+  delete form.dataset.requestId;
+  if (e.target.name === "lookback_days") {
+    const labelEl = form.querySelector("[data-research-lookback-label]");
+    if (labelEl) labelEl.textContent = e.target.value;
+  }
 });
 
 function schedulePaperStatus() {

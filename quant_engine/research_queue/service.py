@@ -2,18 +2,27 @@
 
 import json
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID, NAMESPACE_URL, uuid4, uuid5
 
 from fastapi import HTTPException
-from pydantic import Field, StrictBool
+from pydantic import Field, StrictBool, field_validator
 
-from quant_engine.backtesting.alpaca import import_alpaca
-from quant_engine.backtesting.data import ET, parse_csv
+from quant_engine.backtesting.alpaca import alpaca_paper_configured, import_alpaca
+from quant_engine.backtesting.data import parse_csv
 from quant_engine.backtesting.engine import TEMPLATES, implementation_hash
 from quant_engine.backtesting.execution import execute_run
-from quant_engine.backtesting.models import Model, Parameters, RunRequest, AlpacaImport
+from quant_engine.backtesting.models import (
+    ALLOWED_RESEARCH_LOOKBACK_DAYS,
+    DEFAULT_RESEARCH_LOOKBACK_DAYS,
+    MAX_RESEARCH_LOOKBACK_DAYS,
+    AlpacaImport,
+    Model,
+    Parameters,
+    RunRequest,
+    parse_research_lookback_days,
+)
 from quant_engine.backtesting.store import ResearchStore
 from quant_engine.dashboard.domain import Strategy, Command, transition
 from quant_engine.dashboard.store import Conflict, Unavailable
@@ -41,6 +50,12 @@ class Idea(Model):
     dataset_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     use_ai: StrictBool = False
     allow_import: StrictBool = True
+    lookback_days: int = DEFAULT_RESEARCH_LOOKBACK_DAYS
+
+    @field_validator("lookback_days", mode="before")
+    @classmethod
+    def check_lookback_days(cls, value: object) -> int:
+        return parse_research_lookback_days(value)
 
 
 def gates(report, reused=False):
@@ -114,6 +129,9 @@ class QueueService:
             "id": id,
             "created_at": job["created_at"],
             "input": job["payload"]["text"],
+            "lookback_days": job["payload"].get(
+                "lookback_days", DEFAULT_RESEARCH_LOOKBACK_DAYS
+            ),
             "status": result["payload"]["status"] if result else status,
             "plan": plan["payload"] if plan else None,
             "result": result["payload"] if result else None,
@@ -166,6 +184,9 @@ class QueueService:
             "daily_job_limit": DAILY_JOBS,
             "max_attempts": MAX_ATTEMPTS,
             "trial_units_per_job": 1,
+            "default_lookback_days": DEFAULT_RESEARCH_LOOKBACK_DAYS,
+            "allowed_lookback_days": list(ALLOWED_RESEARCH_LOOKBACK_DAYS),
+            "max_lookback_days": MAX_RESEARCH_LOOKBACK_DAYS,
             "execution_active": False,
         }
 
@@ -174,7 +195,7 @@ class QueueService:
         payload = body.model_dump(mode="json")
         old = self.store.get(*who, "research_job", id)
         if old:
-            if old["payload"] != payload:
+            if Idea.model_validate(old["payload"]).model_dump(mode="json") != payload:
                 raise ValueError("Request ID already belongs to another idea")
             return self.get(who, id)
         if body.use_ai and not configured(self.config):
@@ -199,7 +220,10 @@ class QueueService:
             except Conflict:
                 old = self.store.get(*who, "research_job", id)
                 if old:
-                    if old["payload"] != payload:
+                    if (
+                        Idea.model_validate(old["payload"]).model_dump(mode="json")
+                        != payload
+                    ):
                         raise ValueError("Request ID already belongs to another idea")
                     return self.get(who, id)
         raise ValueError(
@@ -388,6 +412,7 @@ class QueueService:
                     if body.use_ai
                     else "rule-based template mapping"
                 ),
+                "lookback_days": body.lookback_days,
                 "holdout_reused": reused,
                 "implementation_sha256": implementation_hash(),
                 "trial_units": 1,
@@ -455,29 +480,51 @@ class QueueService:
         )
         return interpretation, usage
 
+    def _dataset_span_days(self, meta) -> int:
+        return (
+            date.fromisoformat(meta["end"]) - date.fromisoformat(meta["start"])
+        ).days
+
     def select_dataset(self, who, body, symbol):
         if body.dataset_id:
             data = self.research.get(*who, "dataset", body.dataset_id)
             if not data or data["payload"]["meta"]["symbol"] != symbol:
                 raise ValueError("Choose an owned dataset matching the idea symbol")
             return data
+        lookback = min(
+            parse_research_lookback_days(body.lookback_days),
+            MAX_RESEARCH_LOOKBACK_DAYS,
+        )
         candidates = [
             r
             for r in self.research.list(*who, "dataset")
             if r["payload"]["meta"]["kind"] == "historical"
             and r["payload"]["meta"]["symbol"] == symbol
         ]
-        if candidates:
+        # Weekends and market holidays can trim up to ~8 calendar days from both ends;
+        # adjacent allowed lookback tiers are at least 30 calendar days apart.
+        min_span = max(1, lookback - 10)
+        covering = [
+            r
+            for r in candidates
+            if self._dataset_span_days(r["payload"]["meta"]) >= min_span
+        ]
+        if covering:
+            return self.research.get(*who, "dataset", covering[0]["id"])
+        can_import = body.allow_import and (
+            alpaca_paper_configured(self.config) or self.history_client is not None
+        )
+        if not can_import and candidates:
             return self.research.get(*who, "dataset", candidates[0]["id"])
         if not body.allow_import:
             raise ValueError(
                 "No owned historical data; allow existing IEX import or supply a dataset"
             )
-        end = self.clock().astimezone(ET).date() - timedelta(days=1)
         id, payload = import_alpaca(
-            AlpacaImport(symbol=symbol, start=end - timedelta(days=60), end=end),
+            AlpacaImport(symbol=symbol, lookback_days=lookback),
             self.config,
             self.history_client,
+            clock=self.clock,
         )
         try:
             self.research.append(*who, "dataset", id, payload)

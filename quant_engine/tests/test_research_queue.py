@@ -795,3 +795,296 @@ def test_ai_interpreter_accepts_iwm_and_rejects_unsupported_symbol():
     with pytest.raises(ValueError):
         interpret("Bullish XYZQ ORB", cfg, bad_sym_http)
 
+
+def _trending_bars(start_date: str, end_date: str, holidays: set[str] | None = None):
+    """Build deterministic trending 5-min RTH bars (with DST and optional 13:00 early close)."""
+    holidays = holidays or set()
+    day = datetime.fromisoformat(start_date + "T09:30:00").replace(tzinfo=ET)
+    end_dt = datetime.fromisoformat(end_date + "T09:30:00").replace(tzinfo=ET)
+    bars = []
+    calendar_rows = []
+    while day.date() <= end_dt.date():
+        iso = day.date().isoformat()
+        if day.weekday() <= 4 and iso not in holidays:
+            close_hour = 13 if iso == "2026-11-27" else 16
+            calendar_rows.append({"date": iso, "open": "09:30", "close": f"{close_hour:02d}:00"})
+            n_bars = 42 if close_hour == 13 else 78
+            close_dt = day.replace(hour=close_hour, minute=0)
+            for i in range(n_bars):
+                p = Decimal("100") + Decimal(i) * Decimal(".1")
+                bars.append(
+                    Bar(
+                        day.replace(hour=9, minute=30) + timedelta(minutes=5 * i),
+                        p,
+                        p + Decimal(".12"),
+                        p - Decimal(".02"),
+                        p + Decimal(".1"),
+                        Decimal(10000),
+                        close_dt,
+                    )
+                )
+        day += timedelta(days=1)
+    return bars, calendar_rows
+
+
+def test_research_queue_lookback_defaults_validation_and_clamping(setup):
+    client, _, svc = setup
+    overview = client.get("/api/research-queue/jobs").json()
+    assert overview["default_lookback_days"] == 60
+    assert overview["allowed_lookback_days"] == [30, 60, 90, 120, 180]
+    assert overview["max_lookback_days"] == 180
+
+    # Default stays 60 when lookback_days is omitted.
+    default_id = str(uuid4())
+    r_default = client.post(
+        "/api/research-queue/jobs",
+        json={"request_id": default_id, "text": "Bullish SPY opening range breakout"},
+    )
+    assert r_default.status_code == 200
+    assert r_default.json()["lookback_days"] == 60
+
+    # Idempotency rejects changing lookback_days under the same request_id.
+    r_conflict = client.post(
+        "/api/research-queue/jobs",
+        json={
+            "request_id": default_id,
+            "text": "Bullish SPY opening range breakout",
+            "lookback_days": 180,
+        },
+    )
+    assert r_conflict.status_code == 422
+
+    # Legacy stored research_job without lookback_days still matches default 60 on retry.
+    legacy_id = str(uuid4())
+    svc.store.commit(
+        *WHO,
+        [
+            {
+                "kind": "research_job",
+                "id": legacy_id,
+                "payload": {
+                    "request_id": legacy_id,
+                    "text": "Bullish QQQ opening range breakout",
+                    "dataset_id": None,
+                    "use_ai": False,
+                    "allow_import": True,
+                },
+            }
+        ],
+    )
+    r_legacy = client.post(
+        "/api/research-queue/jobs",
+        json={"request_id": legacy_id, "text": "Bullish QQQ opening range breakout"},
+    )
+    assert r_legacy.status_code == 200
+    assert r_legacy.json()["lookback_days"] == 60
+
+    # All allowed options work, and values above 180 clamp to 180.
+    for days in (30, 90, 120, 180):
+        res = client.post(
+            "/api/research-queue/jobs",
+            json={
+                "request_id": str(uuid4()),
+                "text": "Bullish SPY opening range breakout",
+                "lookback_days": days,
+            },
+        )
+        assert res.status_code == 200
+        assert res.json()["lookback_days"] == days
+
+    clamped = client.post(
+        "/api/research-queue/jobs",
+        json={
+            "request_id": str(uuid4()),
+            "text": "Bullish SPY opening range breakout",
+            "lookback_days": 365,
+        },
+    )
+    assert clamped.status_code == 200
+    assert clamped.json()["lookback_days"] == 180
+
+    # Invalid lookbacks fail closed with 422.
+    for bad in (0, -30, 45, 75, True, False, "abc", 60.5):
+        res = client.post(
+            "/api/research-queue/jobs",
+            json={
+                "request_id": str(uuid4()),
+                "text": "Bullish SPY opening range breakout",
+                "lookback_days": bad,
+            },
+        )
+        assert res.status_code == 422, bad
+
+
+def test_research_queue_180_day_import_overrides_shorter_saved_dataset_and_validates(setup):
+    _, db, svc = setup
+    now = datetime(2026, 11, 30, 15, 0, tzinfo=timezone.utc)
+    holidays = {"2026-06-19", "2026-07-03", "2026-09-07", "2026-11-26"}
+
+    # Pre-seed an older 60-day SPY dataset so we verify requesting 180 days fetches 180 days.
+    bars_60, _ = _trending_bars("2026-09-30", "2026-11-29", holidays)
+    short_id, short_payload = dataset_payload(
+        csv_text(bars_60), "SPY", "Prior 60-day fixture", "historical", calendar_verified=True
+    )
+    svc.research.append(*WHO, "dataset", short_id, short_payload)
+
+    bars_180, cal_180 = _trending_bars("2026-06-02", "2026-11-29", holidays)
+    alpaca_rows_180 = [
+        {
+            "t": b.start.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "o": str(b.o),
+            "h": str(b.h),
+            "l": str(b.l),
+            "c": str(b.c),
+            "v": str(b.volume),
+        }
+        for b in bars_180
+    ]
+    calendar_calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/v2/calendar":
+            calendar_calls.append(
+                (req.url.params["start"], req.url.params["end"])
+            )
+            return httpx.Response(200, json=cal_180)
+        sym = req.url.params["symbols"]
+        return httpx.Response(200, json={"bars": {sym: alpaca_rows_180}, "next_page_token": None})
+
+    q = QueueService(
+        db,
+        {"ALPACA_PAPER_KEY_ID": "fake-key", "ALPACA_PAPER_SECRET_KEY": "fake-secret"},
+        history_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        clock=lambda: now,
+    )
+
+    # 1. Requesting 180 days imports the full 180-day window even though a 60-day dataset exists.
+    job_180 = Idea(
+        request_id=uuid4(),
+        text="Bullish SPY opening range breakout",
+        lookback_days=180,
+    )
+    q.enqueue(WHO, job_180)
+    res_180 = q.next(WHO)
+    assert res_180["status"] == "completed", res_180
+    assert calendar_calls == [("2026-06-02", "2026-11-29")]
+    assert res_180["lookback_days"] == 180
+    assert res_180["plan"]["lookback_days"] == 180
+    assert res_180["plan"]["dataset"]["calendar_verified"] is True
+    assert res_180["plan"]["dataset"]["sessions"] == 125
+    assert res_180["plan"]["holdout_reused"] is False
+    assert res_180["result"]["metrics"]["holdout"]["trades"] >= 30
+    assert res_180["result"]["stage"] == "validated"
+    assert res_180["result"]["paper_approved"] is False
+
+    # 2. A second 180-day job on SPY (different template) reuses the saved 180-day dataset.
+    job_vwap = Idea(
+        request_id=uuid4(),
+        text="Bullish SPY VWAP pullback",
+        lookback_days=180,
+    )
+    q.enqueue(WHO, job_vwap)
+    res_vwap = q.next(WHO)
+    assert res_vwap["status"] == "completed", res_vwap
+    assert len(calendar_calls) == 1
+    assert res_vwap["plan"]["request"]["dataset_id"] == res_180["plan"]["request"]["dataset_id"]
+    assert res_vwap["plan"]["holdout_reused"] is False
+
+    # 3. Default lookback (60 days) on a new symbol (QQQ) still requests 60 calendar days.
+    bars_qqq_60, cal_qqq_60 = _trending_bars("2026-09-30", "2026-11-29", holidays)
+    alpaca_rows_qqq = [
+        {
+            "t": b.start.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "o": str(b.o),
+            "h": str(b.h),
+            "l": str(b.l),
+            "c": str(b.c),
+            "v": str(b.volume),
+        }
+        for b in bars_qqq_60
+    ]
+    qqq_calls = []
+
+    def qqq_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/v2/calendar":
+            qqq_calls.append((req.url.params["start"], req.url.params["end"]))
+            return httpx.Response(200, json=cal_qqq_60)
+        return httpx.Response(200, json={"bars": {"QQQ": alpaca_rows_qqq}, "next_page_token": None})
+
+    q_qqq = QueueService(
+        db,
+        {"ALPACA_PAPER_KEY_ID": "fake-key", "ALPACA_PAPER_SECRET_KEY": "fake-secret"},
+        history_client=httpx.Client(transport=httpx.MockTransport(qqq_handler)),
+        clock=lambda: now,
+    )
+    q_qqq.enqueue(WHO, Idea(request_id=uuid4(), text="Bullish QQQ opening range breakout"))
+    res_qqq = q_qqq.next(WHO)
+    assert res_qqq["status"] == "completed", res_qqq
+    assert qqq_calls == [("2026-09-30", "2026-11-29")]
+    assert res_qqq["lookback_days"] == 60
+    assert res_qqq["plan"]["lookback_days"] == 60
+
+
+def test_holdout_reuse_semantics_across_lookback_windows(setup):
+    _, _, svc = setup
+    holidays = {"2026-06-19", "2026-07-03", "2026-09-07", "2026-11-26"}
+
+    # Earlier 60-day window ending 2026-08-31 (holdout strictly in 2026-08).
+    bars_early, _ = _trending_bars("2026-07-02", "2026-08-31", holidays)
+    early_id, early_payload = dataset_payload(
+        csv_text(bars_early), "SPY", "Early 60d fixture", "historical", calendar_verified=True
+    )
+    svc.research.append(*WHO, "dataset", early_id, early_payload)
+
+    # Longer 180-day window 2026-06-02..2026-11-29 (holdout starts late Sep 2026 -> months 2026-09/10/11).
+    bars_180, _ = _trending_bars("2026-06-02", "2026-11-29", holidays)
+    long_id, long_payload = dataset_payload(
+        csv_text(bars_180), "SPY", "Long 180d fixture", "historical", calendar_verified=True
+    )
+    svc.research.append(*WHO, "dataset", long_id, long_payload)
+
+    # Recent 60-day window 2026-09-30..2026-11-29 (holdout in 2026-11, overlaps 180d holdout).
+    bars_recent, _ = _trending_bars("2026-09-30", "2026-11-29", holidays)
+    recent_id, recent_payload = dataset_payload(
+        csv_text(bars_recent), "SPY", "Recent 60d fixture", "historical", calendar_verified=True
+    )
+    svc.research.append(*WHO, "dataset", recent_id, recent_payload)
+
+    # 1. Early 60d run reserves only 2026-08 for (SPY, orb_bull).
+    svc.enqueue(
+        WHO,
+        Idea(request_id=uuid4(), text="Bullish SPY opening range breakout", dataset_id=early_id, lookback_days=60),
+    )
+    r_early = svc.next(WHO)
+    assert r_early["status"] == "completed"
+    assert r_early["plan"]["holdout_reused"] is False
+
+    # 2. 180d run overlaps the early run's holdout ONLY in development (not holdout months 09/10/11) -> fresh!
+    svc.enqueue(
+        WHO,
+        Idea(request_id=uuid4(), text="Bullish SPY opening range breakout", dataset_id=long_id, lookback_days=180),
+    )
+    r_long = svc.next(WHO)
+    assert r_long["status"] == "completed"
+    assert r_long["plan"]["holdout_reused"] is False
+    assert r_long["result"]["stage"] == "validated"
+
+    # 3. Recent 60d run for the same (SPY, orb_bull) overlaps 2026-11 holdout -> reused!
+    svc.enqueue(
+        WHO,
+        Idea(request_id=uuid4(), text="Bullish SPY opening range breakout", dataset_id=recent_id, lookback_days=60),
+    )
+    r_overlap = svc.next(WHO)
+    assert r_overlap["status"] == "completed"
+    assert r_overlap["plan"]["holdout_reused"] is True
+    assert any("already reserved" in reason for reason in r_overlap["result"]["validation_reasons"])
+
+    # 4. Different template (vwap_bull) on the same 180d window -> fresh!
+    svc.enqueue(
+        WHO,
+        Idea(request_id=uuid4(), text="Bullish SPY VWAP pullback", dataset_id=long_id, lookback_days=180),
+    )
+    r_diff_tpl = svc.next(WHO)
+    assert r_diff_tpl["status"] == "completed"
+    assert r_diff_tpl["plan"]["holdout_reused"] is False
+

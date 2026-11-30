@@ -1,6 +1,7 @@
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal as D
+import json
 from uuid import uuid4
 
 import httpx
@@ -9,9 +10,26 @@ from fastapi.testclient import TestClient
 
 from quant_engine.backtesting.alpaca import DataUnavailable, import_alpaca
 from quant_engine.backtesting.cli import replay
-from quant_engine.backtesting.data import ET, csv_text, dataset_payload, demo_csv, parse_csv
+from quant_engine.backtesting.data import (
+    Bar,
+    ET,
+    MAX_BARS,
+    MAX_CSV_BYTES,
+    csv_text,
+    dataset_payload,
+    demo_csv,
+    parse_csv,
+)
 from quant_engine.backtesting.engine import TEMPLATES, run_backtest, signals, simulate
-from quant_engine.backtesting.models import AlpacaImport, Parameters, RunRequest
+from quant_engine.backtesting.models import (
+    ALLOWED_RESEARCH_LOOKBACK_DAYS,
+    DEFAULT_RESEARCH_LOOKBACK_DAYS,
+    MAX_RESEARCH_LOOKBACK_DAYS,
+    AlpacaImport,
+    Parameters,
+    RunRequest,
+    parse_research_lookback_days,
+)
 from quant_engine.backtesting.store import ResearchStore
 from quant_engine.dashboard.app import create_app
 from quant_engine.dashboard.store import Conflict, SQLiteStore
@@ -269,4 +287,131 @@ def test_supported_symbols_in_catalog_upload_and_alpaca(api):
     )
     assert bad_res.status_code == 422
     assert 'Unsupported symbol' in bad_res.text
+
+
+def test_research_lookback_parsing_validation_and_clamping():
+    assert DEFAULT_RESEARCH_LOOKBACK_DAYS == 60
+    assert MAX_RESEARCH_LOOKBACK_DAYS == 180
+    assert ALLOWED_RESEARCH_LOOKBACK_DAYS == (30, 60, 90, 120, 180)
+    assert parse_research_lookback_days(None) == 60
+    for days in (30, 60, 90, 120, 180):
+        assert parse_research_lookback_days(days) == days
+        assert parse_research_lookback_days(str(days)) == days
+    assert parse_research_lookback_days(' 180 ') == 180
+    for over_cap in (181, 240, 365, '240', 10000):
+        assert parse_research_lookback_days(over_cap) == 180
+    for invalid in (0, -30, '-60', 15, 45, 75, 100, 150, True, False, 60.5, 180.0, '60.5', 'abc', ''):
+        with pytest.raises(ValueError):
+            parse_research_lookback_days(invalid)
+
+    default_req = AlpacaImport(symbol='SPY')
+    assert default_req.lookback_days == 60 and default_req.start is None and default_req.end is None
+    clamped_req = AlpacaImport(symbol='SPY', lookback_days=240)
+    assert clamped_req.lookback_days == 180
+    blank_dates_req = AlpacaImport(symbol='SPY', start='', end='', lookback_days='120')
+    assert blank_dates_req.lookback_days == 120 and blank_dates_req.start is None and blank_dates_req.end is None
+    with pytest.raises(ValueError, match='both start and end'):
+        AlpacaImport(symbol='SPY', start='2024-02-01')
+    with pytest.raises(ValueError, match='not both'):
+        AlpacaImport(symbol='SPY', start='2024-02-01', end='2024-02-20', lookback_days=60)
+    with pytest.raises(ValueError):
+        AlpacaImport(symbol='SPY', lookback_days=45)
+
+
+def test_alpaca_api_lookback_validation_clamping_and_catalog(api):
+    client, _ = api
+    catalog = client.get('/api/research/catalog').json()
+    assert catalog['allowed_lookback_days'] == [30, 60, 90, 120, 180]
+    assert catalog['default_lookback_days'] == 60
+    assert catalog['max_lookback_days'] == 180
+
+    for bad_lookback in (0, -10, 45, True, 'abc', 60.5):
+        res = client.post('/api/research/alpaca', json={'symbol': 'SPY', 'lookback_days': bad_lookback})
+        assert res.status_code == 422, bad_lookback
+    assert client.post('/api/research/alpaca', json={'symbol': 'SPY', 'start': '2024-02-01'}).status_code == 422
+    # Valid default (omitted) and clamped (>180) lookbacks pass validation and hit missing-key 503.
+    assert client.post('/api/research/alpaca', json={'symbol': 'SPY'}).status_code == 503
+    assert client.post('/api/research/alpaca', json={'symbol': 'SPY', 'lookback_days': 365}).status_code == 503
+
+
+def test_alpaca_180_day_import_fits_caps_with_dst_and_half_day():
+    # 180 calendar days ending 2026-11-29 spans DST fall-back (2026-11-01) and Thanksgiving early close (2026-11-27).
+    clock = lambda: datetime(2026, 11, 30, 15, 0, tzinfo=timezone.utc)
+    start_day = datetime(2026, 6, 2, 9, 30, tzinfo=ET)
+    end_day = datetime(2026, 11, 29, 9, 30, tzinfo=ET)
+    holidays = {'2026-06-19', '2026-07-03', '2026-09-07', '2026-11-26'}
+    calendar_rows = []
+    alpaca_bars = []
+    day = start_day
+    while day.date() <= end_day.date():
+        iso = day.date().isoformat()
+        if day.weekday() <= 4 and iso not in holidays:
+            close_hour = 13 if iso == '2026-11-27' else 16
+            calendar_rows.append({'date': iso, 'open': '09:30', 'close': f'{close_hour:02d}:00'})
+            n_bars = 42 if close_hour == 13 else 78
+            for i in range(n_bars):
+                t = day.replace(hour=9, minute=30) + timedelta(minutes=5 * i)
+                alpaca_bars.append({
+                    't': t.astimezone(timezone.utc).isoformat().replace('+00:00', 'Z'),
+                    'o': '598.1234',
+                    'h': '598.5678',
+                    'l': '597.8901',
+                    'c': '598.3456',
+                    'v': '1234567',
+                })
+        day += timedelta(days=1)
+
+    pages = [alpaca_bars[:5000], alpaca_bars[5000:]]
+    seen_calendar = {}
+
+    def handler(req):
+        if req.url.path == '/v2/calendar':
+            seen_calendar['start'] = req.url.params['start']
+            seen_calendar['end'] = req.url.params['end']
+            return httpx.Response(200, json=calendar_rows)
+        token = req.url.params.get('page_token')
+        idx = 1 if token == 'page-2' else 0
+        return httpx.Response(200, json={
+            'bars': {'SPY': pages[idx]},
+            'next_page_token': 'page-2' if idx == 0 else None,
+        })
+
+    # Clamped from 240 -> 180 days ending yesterday (2026-11-29).
+    req = AlpacaImport(symbol='SPY', lookback_days=240)
+    assert req.lookback_days == 180
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        _, payload = import_alpaca(
+            req,
+            {'ALPACA_PAPER_KEY_ID': 'fake-key', 'ALPACA_PAPER_SECRET_KEY': 'fake-secret'},
+            client,
+            clock=clock,
+        )
+    assert seen_calendar == {'start': '2026-06-02', 'end': '2026-11-29'}
+    meta = payload['meta']
+    assert meta['calendar_verified'] is True
+    assert meta['sessions'] == 125
+    assert meta['bars'] == 9714
+    assert meta['bars'] <= MAX_BARS
+    assert len(payload['csv'].encode('utf-8')) <= MAX_CSV_BYTES
+    assert len(json.dumps(payload).encode('utf-8')) <= 4_000_000
+
+    # Cap enforcement remains intact when limits are exceeded.
+    with pytest.raises(ValueError, match='3 MB'):
+        parse_csv('x' * (MAX_CSV_BYTES + 1))
+    # 321 full sessions = 25,038 chronological bars (~2.0 MB, under 3 MB so the 25,000-bar cap triggers).
+    overflow_rows = ['timestamp,open,high,low,close,volume,session_close']
+    d = datetime(2024, 1, 2, 9, 30, tzinfo=ET)
+    sessions_added = 0
+    while sessions_added < 321:
+        if d.weekday() <= 4:
+            close_iso = d.replace(hour=16, minute=0).isoformat()
+            for i in range(78):
+                bar_iso = (d + timedelta(minutes=5 * i)).isoformat()
+                overflow_rows.append(f'{bar_iso},100,101,99,100,1000,{close_iso}')
+            sessions_added += 1
+        d += timedelta(days=1)
+    overflow_csv = '\n'.join(overflow_rows) + '\n'
+    assert len(overflow_csv.encode('utf-8')) <= MAX_CSV_BYTES
+    with pytest.raises(ValueError, match='25,000'):
+        parse_csv(overflow_csv)
 
