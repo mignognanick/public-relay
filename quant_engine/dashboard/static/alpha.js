@@ -139,7 +139,10 @@ function ensembleSection(ov) {
       tag: "Benchmark",
     });
   }
-  return `<div class="card"><div class="row"><h2>Ensemble performance</h2><span class="badge">Active: ${escapeHTML(ov.selected_model.toUpperCase())}</span></div><p>Causal walk-forward comparison across identical out-of-sample dates and modeled transaction costs.</p><div class="table-wrap"><table><thead><tr><th>Portfolio / Model</th><th>Total return</th><th>Sharpe</th><th>Max drawdown</th><th>Ann. vol</th><th>Avg turnover</th><th>Status</th></tr></thead><tbody>${rows
+  const datasetBadge = ov.dataset && ov.dataset.label
+    ? `<span class="badge">${escapeHTML(ov.dataset.label)}</span>`
+    : "";
+  return `<div class="card"><div class="row"><h2>Ensemble performance</h2><div>${datasetBadge} <span class="badge">Active: ${escapeHTML(ov.selected_model.toUpperCase())}</span></div></div><p>Causal walk-forward comparison across identical out-of-sample dates and modeled transaction costs.</p><div class="table-wrap"><table><thead><tr><th>Portfolio / Model</th><th>Total return</th><th>Sharpe</th><th>Max drawdown</th><th>Ann. vol</th><th>Avg turnover</th><th>Status</th></tr></thead><tbody>${rows
     .map(
       (r) =>
         `<tr><td>${escapeHTML(r.name)}</td><td>${alphaPct(r.ret)}</td><td>${alphaNum(r.sharpe, 2)}</td><td>${alphaPct(r.dd)}</td><td>${alphaPct(r.vol)}</td><td>${alphaNum(r.turn, 3)}</td><td><span class="badge">${escapeHTML(r.tag)}</span></td></tr>`,
@@ -199,11 +202,16 @@ function individualPerformanceSection(ov) {
   if (!alphas.length) {
     return '<div class="card"><h2>Alpha registry & individual alpha performance</h2><p>No versioned alphas recorded yet. Run a research cycle to evaluate the five mathematical strategies from 151 Trading Strategies.</p></div>';
   }
-  return `<div class="card"><div class="row"><h2>Alpha registry & individual alpha performance</h2><span class="badge">PAPER / RESEARCH ONLY</span></div><div class="table-wrap"><table><thead><tr><th>Alpha / version</th><th>Portfolio</th><th>Deployment status</th><th>OOS return</th><th>Sharpe</th><th>Max DD</th><th>Holdout trades</th><th>Trials</th><th>Tax character</th></tr></thead><tbody>${alphas
+  const sourceBadge = ov.dataset && ov.dataset.label
+    ? `${ov.dataset.label} · PAPER / RESEARCH ONLY`
+    : "PAPER / RESEARCH ONLY";
+  return `<div class="card"><div class="row"><h2>Alpha registry & individual alpha performance</h2><span class="badge">${escapeHTML(sourceBadge)}</span></div><div class="table-wrap"><table><thead><tr><th>Alpha / version</th><th>Portfolio</th><th>Data source</th><th>Deployment status</th><th>OOS return</th><th>Sharpe</th><th>Max DD</th><th>Holdout trades</th><th>Trials</th><th>Tax character</th></tr></thead><tbody>${alphas
     .map((a) => {
       const m = indiv[a.alpha_id] || (a.metadata && a.metadata.holdout_metrics) || {};
       const holdoutM = (a.metadata && a.metadata.holdout_metrics) || m;
-      return `<tr><td><strong>${escapeHTML(a.name)}</strong><br><small>${escapeHTML(a.alpha_id)} · v${a.version} · ${escapeHTML(a.source_id)}</small></td><td>${escapeHTML(pretty(a.portfolio))}</td><td><span class="badge">${escapeHTML(pretty(a.deployment_status))}</span>${a.research_only ? "<br><small>Research only</small>" : ""}</td><td>${alphaPct(holdoutM.total_return_pct)}</td><td>${alphaNum(holdoutM.sharpe_ratio, 2)}</td><td>${alphaPct(holdoutM.max_drawdown_pct)}</td><td>${escapeHTML(holdoutM.trades ?? "—")}</td><td>${escapeHTML((a.metadata && a.metadata.trial_count) ?? "—")}</td><td>${escapeHTML(pretty(holdoutM.tax_character || "short_term"))}</td></tr>`;
+      const dsKind = (a.metadata && a.metadata.dataset_kind) || "—";
+      const dsSource = (a.metadata && a.metadata.dataset_source) || "";
+      return `<tr><td><strong>${escapeHTML(a.name)}</strong><br><small>${escapeHTML(a.alpha_id)} · v${a.version} · ${escapeHTML(a.source_id)}</small></td><td>${escapeHTML(pretty(a.portfolio))}</td><td><span class="badge">${escapeHTML(pretty(dsKind))}</span>${dsSource ? `<br><small>${escapeHTML(dsSource)}</small>` : ""}</td><td><span class="badge">${escapeHTML(pretty(a.deployment_status))}</span>${a.research_only ? "<br><small>Research only</small>" : ""}</td><td>${alphaPct(holdoutM.total_return_pct)}</td><td>${alphaNum(holdoutM.sharpe_ratio, 2)}</td><td>${alphaPct(holdoutM.max_drawdown_pct)}</td><td>${escapeHTML(holdoutM.trades ?? "—")}</td><td>${escapeHTML((a.metadata && a.metadata.trial_count) ?? "—")}</td><td>${escapeHTML(pretty(holdoutM.tax_character || "short_term"))}</td></tr>`;
     })
     .join("")}</tbody></table></div></div>`;
 }
@@ -232,6 +240,18 @@ function queueAndFailuresSection(ov) {
   const failed = ov.failed_experiments || [];
   const budget = ov.budget || {};
   const usage = ov.usage || {};
+  const alpacaReady = Boolean(ov.alpaca_configured);
+  const defaultMode = ov.default_dataset_mode || (alpacaReady ? "alpaca_iex" : "synthetic_demo");
+  const defaultLookback = ov.default_lookback_days || 365;
+  const universeList = (ov.default_universe || ["SPY", "QQQ", "IWM", "DIA"]).join(", ");
+  const dataHint = alpacaReady
+    ? `Default universe: ${universeList} · Alpaca paper IEX daily bars (read-only, paper/research only).`
+    : "Alpaca paper keys are not configured; defaulting to synthetic demo fallback (not market evidence).";
+  const runBtnLabel = alphaBusy
+    ? "Running research cycle…"
+    : alpacaReady
+      ? "Run controlled research cycle (Alpaca IEX real data)"
+      : "Run controlled research cycle (synthetic demo fallback)";
 
   const queueRows = queue
     .map(
@@ -244,12 +264,18 @@ function queueAndFailuresSection(ov) {
     ? failed
         .map(
           (f) =>
-            `<tr><td>${escapeHTML(f.alpha_id || f.strategy_key)}<br><small>${escapeHTML(f.experiment_id)}</small></td><td>${escapeHTML(f.dataset_kind || "—")} · ${escapeHTML(f.trial_count ?? "—")} trials</td><td><span class="badge badge-warn">${escapeHTML(f.status)}</span></td><td>${escapeHTML((f.rejection_reasons || []).join(" · ") || "Unspecified")}</td></tr>`,
+            `<tr><td>${escapeHTML(f.alpha_id || f.strategy_key)}<br><small>${escapeHTML(f.experiment_id)}</small></td><td>${escapeHTML(f.dataset_kind || "—")} · ${escapeHTML(f.trial_count ?? "—")} trials${f.dataset_source ? `<br><small>${escapeHTML(f.dataset_source)}</small>` : ""}</td><td><span class="badge badge-warn">${escapeHTML(f.status)}</span></td><td>${escapeHTML((f.rejection_reasons || []).join(" · ") || "Unspecified")}</td></tr>`,
         )
         .join("")
     : '<tr><td colspan="4">No failed or rejected experiments recorded yet.</td></tr>';
 
-  return `<div class="grid two"><div class="card"><div class="row"><h2>Research experiment queue</h2><span class="badge">Budget ${escapeHTML(usage.experiments_run ?? 0)}/${escapeHTML(budget.max_experiments ?? 5)} exps</span></div><p>Continuous AI research pipeline (7-step verification, controlled dev trials, walk-forward + holdout, cost/corr/tax check). Never auto-promotes to paper or live.</p><form data-alpha="run-cycle"><div class="grid two">${label("Hypotheses to process", '<input name="max_steps" type="number" min="1" max="5" step="1" value="5" required>')}${label("Max trials / hypothesis", '<input name="max_trials_per_hypothesis" type="number" min="1" max="10" step="1" value="2" required>')}</div><div class="grid two">${label("Compute budget (seconds)", `<input name="max_compute_seconds" type="number" min="1" max="120" step="1" value="${escapeHTML(budget.max_compute_seconds ?? 25)}" required>`)}${label("AI spend budget ($)", `<input name="max_ai_cost_usd" type="number" min="0" max="100" step="0.25" value="${escapeHTML(budget.max_ai_cost_usd ?? "2.00")}" required>`)}</div><button ${alphaBusy ? "disabled" : ""}>${alphaBusy ? "Running research cycle…" : "Run controlled research cycle (synthetic demo)"}</button></form><div class="table-wrap"><table><thead><tr><th>Hypothesis</th><th>Portfolio</th><th>Status</th><th>Audit</th><th>Latest note</th></tr></thead><tbody>${queueRows}</tbody></table></div></div><div class="card"><h2>Failed experiments & rejection reasons</h2><p>Do not assume published strategies are profitable. Every rejected or failed hypothesis remains auditable with explicit rejection reasons.</p><div class="table-wrap"><table><thead><tr><th>Experiment</th><th>Dataset / trials</th><th>Outcome</th><th>Rejection reasons</th></tr></thead><tbody>${failedRows}</tbody></table></div></div></div>`;
+  return `<div class="grid two"><div class="card"><div class="row"><h2>Research experiment queue</h2><span class="badge">Budget ${escapeHTML(usage.experiments_run ?? 0)}/${escapeHTML(budget.max_experiments ?? 5)} exps</span></div><p>Continuous AI research pipeline (7-step verification, controlled dev trials, walk-forward + holdout, cost/corr/tax check). Never auto-promotes to paper or live.</p><form data-alpha="run-cycle"><div class="grid two">${label(
+    "Data source",
+    `<select name="dataset_mode"><option value="alpaca_iex" ${defaultMode === "alpaca_iex" ? "selected" : ""}>Real market data · Alpaca IEX daily${alpacaReady ? "" : " (keys not configured)"}</option><option value="synthetic_demo" ${defaultMode === "synthetic_demo" ? "selected" : ""}>Synthetic demo (fallback · not market evidence)</option></select>`,
+  )}${label(
+    "Lookback (calendar days)",
+    `<input name="lookback_days" type="number" min="90" max="730" step="1" value="${escapeHTML(defaultLookback)}" required>`,
+  )}</div><p><small>${escapeHTML(dataHint)}</small></p><div class="grid two">${label("Hypotheses to process", '<input name="max_steps" type="number" min="1" max="5" step="1" value="5" required>')}${label("Max trials / hypothesis", '<input name="max_trials_per_hypothesis" type="number" min="1" max="10" step="1" value="2" required>')}</div><div class="grid two">${label("Compute budget (seconds)", `<input name="max_compute_seconds" type="number" min="1" max="120" step="1" value="${escapeHTML(budget.max_compute_seconds ?? 25)}" required>`)}${label("AI spend budget ($)", `<input name="max_ai_cost_usd" type="number" min="0" max="100" step="0.25" value="${escapeHTML(budget.max_ai_cost_usd ?? "2.00")}" required>`)}</div><button ${alphaBusy ? "disabled" : ""}>${escapeHTML(runBtnLabel)}</button></form><div class="table-wrap"><table><thead><tr><th>Hypothesis</th><th>Portfolio</th><th>Status</th><th>Audit</th><th>Latest note</th></tr></thead><tbody>${queueRows}</tbody></table></div></div><div class="card"><h2>Failed experiments & rejection reasons</h2><p>Do not assume published strategies are profitable. Every rejected or failed hypothesis remains auditable with explicit rejection reasons.</p><div class="table-wrap"><table><thead><tr><th>Experiment</th><th>Dataset / trials</th><th>Outcome</th><th>Rejection reasons</th></tr></thead><tbody>${failedRows}</tbody></table></div></div></div>`;
 }
 
 function paperPermissionsSection(ov) {
@@ -293,7 +319,21 @@ function alphaPanel() {
   const activeCount = (ov.alphas || []).length;
   const rejectedCount = (ov.failed_experiments || []).length;
   const budgetUsage = ov.usage || {};
-  return `<div class="notice">${escapeHTML(ov.notice)}</div><div class="grid">${metric("Registered alphas", activeCount, "Versioned · research & paper only")}${metric("Allocation model", escapeHTML(ov.selected_model.toUpperCase()), escapeHTML(modelLabel(ov.selected_model)))}${metric("Rejected / failed", rejectedCount, "Compute used: " + alphaNum(budgetUsage.compute_seconds, 2) + "s")}</div>${queueAndFailuresSection(ov)}${individualPerformanceSection(ov)}${heatmapSection(ov.correlation)}${ensembleSection(ov)}${allocationSection(ov)}${regimePerformanceSection(ov)}${paperPermissionsSection(ov)}${catalogSection(ov)}`;
+  const ds = ov.dataset || null;
+  const dataSourceTitle = ds
+    ? ds.label || pretty(ds.kind || "unknown")
+    : ov.alpaca_configured
+      ? "Alpaca IEX ready"
+      : "Synthetic fallback";
+  const dataSourceSub = ds
+    ? `${ds.start || "—"} to ${ds.end || "—"} · ${(ds.symbols || []).join(", ")}`
+    : ov.alpaca_configured
+      ? "Paper IEX keys configured"
+      : "Alpaca keys not configured";
+  const dsBanner = ds
+    ? `<div class="notice"><strong>Latest dataset:</strong> ${escapeHTML(ds.label || "")} · ${escapeHTML(ds.source || "")}${ds.fallback_reason ? " · " + escapeHTML(ds.fallback_reason) : ""}</div>`
+    : "";
+  return `<div class="notice">${escapeHTML(ov.notice)}</div>${dsBanner}<div class="grid">${metric("Registered alphas", activeCount, "Versioned · research & paper only")}${metric("Data source", escapeHTML(dataSourceTitle), escapeHTML(dataSourceSub))}${metric("Allocation model", escapeHTML(ov.selected_model.toUpperCase()), escapeHTML(modelLabel(ov.selected_model)))}${metric("Rejected / failed", rejectedCount, "Compute used: " + alphaNum(budgetUsage.compute_seconds, 2) + "s")}</div>${queueAndFailuresSection(ov)}${individualPerformanceSection(ov)}${heatmapSection(ov.correlation)}${ensembleSection(ov)}${allocationSection(ov)}${regimePerformanceSection(ov)}${paperPermissionsSection(ov)}${catalogSection(ov)}`;
 }
 
 document.addEventListener("click", async (event) => {
@@ -316,21 +356,29 @@ $("content").addEventListener("submit", async (event) => {
   if (btn) btn.disabled = true;
   try {
     if (form.dataset.alpha === "run-cycle") {
+      const selectedMode =
+        fields.dataset_mode ||
+        (alphaState.overview && alphaState.overview.default_dataset_mode) ||
+        "auto";
       const res = await api("/api/alpha/run-cycle", {
         max_steps: Number(fields.max_steps),
         max_trials_per_hypothesis: Number(fields.max_trials_per_hypothesis),
         max_compute_seconds: Number(fields.max_compute_seconds),
         max_ai_cost_usd: fields.max_ai_cost_usd,
-        dataset_mode: "synthetic_demo",
+        dataset_mode: selectedMode,
+        lookback_days: Number(fields.lookback_days) || 365,
       });
       if (!accessToken || tokenAtStart !== accessToken) return;
       alphaState.overview = res.overview;
       alphaState.loaded = true;
       alphaState.preview = null;
+      const dsLabel = (res.cycle.dataset && res.cycle.dataset.label) || selectedMode;
       notify(
         "Research cycle completed (" +
           res.cycle.processed +
-          " hypotheses processed). No strategies were auto-promoted.",
+          " hypotheses processed · " +
+          dsLabel +
+          "). No strategies were auto-promoted.",
       );
     } else if (form.dataset.alpha === "preview") {
       const res = await api("/api/alpha/preview-allocation", {
