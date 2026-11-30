@@ -30,7 +30,7 @@ class Login(BaseModel):
 
 
 def create_app(store=None, env=None, client=None, brokers_client=None, history_client=None, cio_client=None):
-    keys = ('QE_AUTH_MODE', 'QE_LOCAL_TOKEN', 'QE_SUPABASE_URL', 'QE_SUPABASE_PUBLISHABLE_KEY', 'QE_SQLITE_PATH', 'VERCEL', 'ALPACA_PAPER_KEY_ID', 'ALPACA_PAPER_SECRET_KEY', 'PUBLIC_READONLY_SECRET', 'PUBLIC_ACCOUNT_ID', 'QE_CIO_ENABLED', 'QE_CIO_API_KEY', 'QE_CIO_MODEL')
+    keys = ('QE_AUTH_MODE', 'QE_LOCAL_TOKEN', 'QE_SUPABASE_URL', 'QE_SUPABASE_PUBLISHABLE_KEY', 'QE_SQLITE_PATH', 'VERCEL', 'ALPACA_PAPER_KEY_ID', 'ALPACA_PAPER_SECRET_KEY', 'PUBLIC_READONLY_SECRET', 'PUBLIC_ACCOUNT_ID', 'QE_CIO_ENABLED', 'QE_CIO_API_KEY', 'QE_CIO_MODEL', 'QE_CIO_DAILY_LIMIT')
     config = {key: os.environ[key] for key in keys if key in os.environ} if env is None else dict(env)
     auth_mode = config.get('QE_AUTH_MODE', 'local')
     token = config.get('QE_LOCAL_TOKEN', '')

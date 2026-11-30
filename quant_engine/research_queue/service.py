@@ -1,6 +1,7 @@
 """Persistent bounded jobs, recovery leases, automatic evidence and research stages."""
 
 import json
+import logging
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID, NAMESPACE_URL, uuid4, uuid5
@@ -17,9 +18,17 @@ from quant_engine.backtesting.store import ResearchStore
 from quant_engine.dashboard.domain import Strategy, Command, transition
 from quant_engine.dashboard.store import Conflict, Unavailable
 from quant_engine.research_queue.planner import Interpretation, rules, interpret
-from quant_engine.shadow.cio import configured
+from quant_engine.shadow.cio import (
+    CioBudgetStore,
+    CioQuota,
+    configured,
+    daily_limit,
+    format_allowance,
+)
 from quant_engine.terminal.recommendations import new_proposal
 from quant_engine.terminal.store import TerminalStore
+
+logger = logging.getLogger(__name__)
 
 LEASE_SECONDS = 300
 MAX_ATTEMPTS = 3
@@ -63,6 +72,7 @@ class QueueService:
         self.db = database
         self.store = TerminalStore(database)
         self.research = ResearchStore(database)
+        self.cio_budget = CioBudgetStore(database, config)
         self.config = config
         self.history_client = history_client
         self.ai_client = ai_client
@@ -125,13 +135,27 @@ class QueueService:
         )
         heart = self.store.list(*who, "heartbeat", parent="research_worker", limit=1)
         seen = heart[0]["created_at"] if heart else None
+        ai_enabled = configured(self.config)
+        ai_quota = (
+            self.cio_budget.usage(who, self.clock())
+            if ai_enabled
+            else CioQuota(
+                limit=daily_limit(self.config),
+                used=0,
+                pending=0,
+                remaining=daily_limit(self.config),
+            )
+        )
         return {
             "jobs": [self.get(who, id) for id in ids],
             "datasets": [
                 {"id": r["id"], **r["payload"]["meta"]}
                 for r in self.research.list(*who, "dataset")
             ],
-            "ai_configured": configured(self.config),
+            "ai_configured": ai_enabled,
+            "ai_daily_limit": ai_quota.limit,
+            "ai_attempts_used": ai_quota.used,
+            "ai_attempts_remaining": ai_quota.remaining,
             "worker_last_seen": seen,
             "worker_status": (
                 "recent_poll"
@@ -395,27 +419,24 @@ class QueueService:
                 Interpretation.model_validate(saved["payload"]["interpretation"]),
                 saved["payload"]["usage"],
             )
-        day = self.clock().astimezone(timezone.utc).date().isoformat()
-        try:
-            self.store.commit(
-                *who,
-                [
-                    {
-                        "kind": "receipt",
-                        "id": "shadow-ai:" + day,
-                        "parent": "shadow_ai_budget",
-                        "payload": {
-                            "research_job_id": id,
-                            "limit": "one AI attempt per UTC day",
-                        },
-                    }
-                ],
-            )
-        except Conflict:
+        reservation = self.cio_budget.reserve(who, "research", id, self.clock())
+        if not reservation.allowed:
             raise ValueError(
-                "Daily AI attempt already used or interrupted; resubmit with rule-based interpretation"
-            ) from None
-        interpretation, usage = interpret(text, self.config, self.ai_client)
+                f"Daily AI attempt limit reached ({format_allowance(reservation.remaining, reservation.limit)}); "
+                "resubmit with rule-based interpretation"
+            )
+        try:
+            interpretation, usage = interpret(text, self.config, self.ai_client)
+        except Exception:
+            try:
+                self.cio_budget.release(who, reservation.attempt_id, self.clock())
+            except Unavailable:
+                logger.warning(
+                    "Failed to release pending AI attempt %s after error; TTL will expire it",
+                    reservation.attempt_id,
+                )
+            raise
+        self.cio_budget.succeed(who, reservation.attempt_id, self.clock())
         self.store.commit(
             *who,
             [
