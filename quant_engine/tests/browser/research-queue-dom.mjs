@@ -69,6 +69,17 @@ await until(() => !q("#workspace").hidden);
 q('[data-page="lab"]').click();
 await until(() => q('[data-terminal="research-queue"]'));
 let form = q('[data-terminal="research-queue"]');
+const lookbackSelect = form.elements.lookback_days;
+assert.ok(lookbackSelect, "Lookback selector should render in Data, AI & research limits");
+assert.deepEqual(
+  [...lookbackSelect.options].map((o) => o.value),
+  ["30", "60", "90", "120", "180"],
+);
+assert.equal(lookbackSelect.value, "60");
+assert.equal(
+  form.querySelector("[data-research-lookback-label]")?.textContent,
+  "60",
+);
 form.elements.text.value = "Test bullish SPY ORB";
 form.elements.dataset_id.value = dataset.id;
 const firstButton = form.querySelector("button");
@@ -80,6 +91,9 @@ await until(() =>
   ),
 );
 await until(() => !firstButton.disabled);
+const firstJob = await request("/api/research-queue/jobs/" + jobId);
+assert.equal(firstJob.lookback_days, 60);
+assert.equal(firstJob.plan.lookback_days, 60);
 const state = await request("/api/state");
 assert.equal(
   state.state.strategies.length,
@@ -93,6 +107,29 @@ assert.equal(added.enabled, false);
 assert.equal(added.approved_by, null);
 assert.ok(q("[data-chart-run]"));
 form = q('[data-terminal="research-queue"]');
+form.elements.lookback_days.value = "180";
+form.elements.lookback_days.dispatchEvent(new w.Event("change", { bubbles: true }));
+assert.equal(
+  form.querySelector("[data-research-lookback-label]")?.textContent,
+  "180",
+);
+assert.equal(form.dataset.requestId, undefined);
+form.elements.text.value = "Test bearish SPY VWAP pullback";
+form.elements.dataset_id.value = dataset.id;
+const lookbackButton = form.querySelector("button");
+submit(form);
+const lookbackJobId = form.dataset.requestId;
+await until(() =>
+  q('[data-job-id="' + lookbackJobId + '"]')?.textContent.includes(
+    "Synthetic data is not research qualification evidence",
+  ),
+);
+await until(() => !lookbackButton.disabled);
+const lookbackJob = await request("/api/research-queue/jobs/" + lookbackJobId);
+assert.equal(lookbackJob.lookback_days, 180);
+assert.equal(lookbackJob.plan.lookback_days, 180);
+const stateAfterLookback = await request("/api/state");
+form = q('[data-terminal="research-queue"]');
 form.elements.text.value = "Backtest https://example.com/strategy";
 const secondButton = form.querySelector("button");
 submit(form);
@@ -104,7 +141,7 @@ await until(() =>
 );
 assert.equal(
   (await request("/api/state")).state.strategies.length,
-  state.state.strategies.length,
+  stateAfterLookback.state.strategies.length,
 );
 await until(() => !secondButton.disabled);
 // Verify AI allowance label renders configured limit and remaining count

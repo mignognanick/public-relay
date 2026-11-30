@@ -11,6 +11,7 @@ from typing import Mapping, Sequence
 import httpx
 
 from quant_engine.backtesting.data import ET, HEADERS, MAX_BARS, dataset_payload, timestamp
+from quant_engine.backtesting.models import MAX_RESEARCH_LOOKBACK_DAYS, parse_research_lookback_days
 from quant_engine.backtesting.symbols import DEFAULT_ALPHA_UNIVERSE, validate_alpha_universe_symbol
 from quant_engine.brokers.readonly import GetOnlyClient
 from research.feature_store import FeatureStore, MarketBar
@@ -47,9 +48,18 @@ def _parse_bar_decimal(raw: object, positive: bool = True) -> Decimal:
     return val
 
 
-def import_alpaca(request, config, client=None):
-    today = datetime.now(ET).date()
-    if request.start >= request.end or request.end >= today or (request.end - request.start).days > 180:
+def import_alpaca(request, config, client=None, clock=None):
+    today = (clock().astimezone(ET) if clock else datetime.now(ET)).date()
+    if request.start is not None and request.end is not None:
+        start_date, end_date = request.start, request.end
+    else:
+        lookback = min(
+            parse_research_lookback_days(request.lookback_days),
+            MAX_RESEARCH_LOOKBACK_DAYS,
+        )
+        end_date = today - timedelta(days=1)
+        start_date = end_date - timedelta(days=lookback)
+    if start_date >= end_date or end_date >= today or (end_date - start_date).days > MAX_RESEARCH_LOOKBACK_DAYS:
         raise ValueError('Choose 2–180 calendar days ending before today')
     key, secret = config.get('ALPACA_PAPER_KEY_ID'), config.get('ALPACA_PAPER_SECRET_KEY')
     if not key or not secret:
@@ -60,7 +70,7 @@ def import_alpaca(request, config, client=None):
     market = GetOnlyClient(http, 'https://data.alpaca.markets')
     calendar_client = GetOnlyClient(http, 'https://paper-api.alpaca.markets')
     try:
-        response = calendar_client.get('/v2/calendar', headers=headers, params={'start': str(request.start), 'end': str(request.end)})
+        response = calendar_client.get('/v2/calendar', headers=headers, params={'start': str(start_date), 'end': str(end_date)})
         if response.status_code != 200:
             raise DataUnavailable('Historical calendar unavailable; no dataset imported.')
         calendar = response.json()
@@ -70,8 +80,8 @@ def import_alpaca(request, config, client=None):
                 raise DataUnavailable('Unsupported session schedule')
             sessions[row['date']] = datetime.fromisoformat(row['date'] + 'T' + row['close']).replace(tzinfo=ET)
         bars, seen_tokens, next_token = [], set(), None
-        start = datetime.combine(request.start, time(0), ET).isoformat()
-        end = datetime.combine(request.end + timedelta(days=1), time(0), ET).isoformat()
+        start = datetime.combine(start_date, time(0), ET).isoformat()
+        end = datetime.combine(end_date + timedelta(days=1), time(0), ET).isoformat()
         for _ in range(12):
             params = {
                 'symbols': request.symbol,

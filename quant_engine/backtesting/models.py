@@ -1,11 +1,51 @@
 from datetime import date
 from decimal import Decimal
+import re
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from quant_engine.backtesting.symbols import validate_research_symbol
+
+ALLOWED_RESEARCH_LOOKBACK_DAYS: tuple[int, ...] = (30, 60, 90, 120, 180)
+DEFAULT_RESEARCH_LOOKBACK_DAYS: int = 60
+MAX_RESEARCH_LOOKBACK_DAYS: int = 180
+_INT_STR_RE = re.compile(r"^[+-]?\d+$")
+
+
+def parse_research_lookback_days(value: object) -> int:
+    """Parse, clamp to the 180-day cap, and validate a research lookback window."""
+    if value is None:
+        return DEFAULT_RESEARCH_LOOKBACK_DAYS
+    if isinstance(value, bool):
+        raise ValueError(
+            "lookback_days must be one of 30, 60, 90, 120, or 180 calendar days"
+        )
+    if isinstance(value, int):
+        days = value
+    elif isinstance(value, str):
+        cleaned = value.strip()
+        if not _INT_STR_RE.match(cleaned):
+            raise ValueError(
+                "lookback_days must be one of 30, 60, 90, 120, or 180 calendar days"
+            )
+        days = int(cleaned)
+    else:
+        raise ValueError(
+            "lookback_days must be one of 30, 60, 90, 120, or 180 calendar days"
+        )
+    if days <= 0:
+        raise ValueError(
+            "lookback_days must be one of 30, 60, 90, 120, or 180 calendar days"
+        )
+    if days > MAX_RESEARCH_LOOKBACK_DAYS:
+        days = MAX_RESEARCH_LOOKBACK_DAYS
+    if days not in ALLOWED_RESEARCH_LOOKBACK_DAYS:
+        raise ValueError(
+            "lookback_days must be one of 30, 60, 90, 120, or 180 calendar days"
+        )
+    return days
 
 
 class Model(BaseModel):
@@ -49,10 +89,37 @@ class Upload(Model):
 
 class AlpacaImport(Model):
     symbol: str = Field(min_length=1, max_length=10)
-    start: date
-    end: date
+    start: date | None = None
+    end: date | None = None
+    lookback_days: int | None = None
 
     @field_validator('symbol')
     @classmethod
     def check_symbol(cls, value: str) -> str:
         return validate_research_symbol(value)
+
+    @field_validator('start', 'end', mode='before')
+    @classmethod
+    def empty_date_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator('lookback_days', mode='before')
+    @classmethod
+    def check_lookback_days(cls, value: object) -> int | None:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        return parse_research_lookback_days(value)
+
+    @model_validator(mode='after')
+    def check_window(self) -> 'AlpacaImport':
+        has_start = self.start is not None
+        has_end = self.end is not None
+        if has_start != has_end:
+            raise ValueError('Provide both start and end dates, or omit both to use lookback_days')
+        if has_start and self.lookback_days is not None:
+            raise ValueError('Provide either start and end dates or lookback_days, not both')
+        if not has_start and self.lookback_days is None:
+            self.lookback_days = DEFAULT_RESEARCH_LOOKBACK_DAYS
+        return self
