@@ -8,7 +8,7 @@ Branch `dev/automated-research`, based on merged `dev/quant-engine` at `b7a69b6`
 
 Type a supported idea such as **“Test a bullish SPY opening range breakout”** or **“Test a bearish QQQ VWAP pullback”**, then select **Research this idea**.
 
-The application saves a job, maps it to a fixed supported template, selects the newest uploaded historical dataset for the symbol (or imports a bounded recent IEX window when permitted), registers a new disabled strategy specification, and runs the existing backtester. It writes metrics, provenance, modeled-cost evidence and trial count automatically. Results and validation blockers appear in the queue; charts use the existing research report. A review-only recommendation appears in the CIO inbox. Advanced manual tools, Alpha Center and VectorBT remain available.
+The application saves a job, maps it to a fixed supported template, selects the newest owned historical dataset for the symbol covering the requested lookback (or imports a bounded recent IEX window of `30`, `60`, `90`, `120`, or `180` calendar days — default `60`, clamped server-side to the `180`-day cap — when permitted), registers a new disabled strategy specification, and runs the existing backtester. Under **Data, AI & research limits**, use **Import lookback (calendar days)** to pick a longer window such as `120` or `180` days when the default `60`-day window produces too few held-out trades (typically ~12) to meet the 30-trade qualifying gate. It writes metrics, provenance, modeled-cost evidence and trial count automatically. Results and validation blockers appear in the queue; charts use the existing research report. A review-only recommendation appears in the CIO inbox. Advanced manual tools, Alpha Center and VectorBT remain available.
 
 The page starts the submitted job immediately and polls progress while Research is open. The separately running queue worker handles saved jobs when the browser is closed and recovers interrupted work. No worker is silently installed, scheduled or started on a remote host.
 
@@ -41,6 +41,12 @@ The chronological split reserves roughly the final third of complete sessions, w
 These are explicit research gates, not proof of an edge or approval to trade. They do not replace statistical significance, multiple-testing corrections, walk-forward analysis or prospective paper evidence. CSV uploads without independent calendar verification can become `backtested`, but cannot automatically become `validated`.
 
 Held-out reservations are atomic per owner, symbol, template, and calendar month (`research-holdout:{symbol}:{template}:{YYYY-MM}`). Testing a different symbol or a different template on the same period gets its own independent reservation, while retesting the same symbol and template in an overlapping month marks `holdout_reused=true` and blocks automatic validation. Manual trial overlap checks likewise scope to matching symbol and template. If the 100-row history window is full, provenance is treated as uncertain and automatic validation is blocked. Previous tests remain visible; retesting does not manufacture fresh out-of-sample evidence. A failed/interrupted planned trial can leave its holdout reservation consumed. No reservation is removed automatically.
+
+Longer lookback windows follow these exact same holdout-reuse rules:
+
+- **180-day cap fit:** 180 calendar days is roughly 124–126 US trading sessions (~9,700–9,830 five-minute RTH bars including early closes and DST transitions), which serializes to ~0.93–1.05 MB of CSV (~1.0–1.1 MB JSON payload). This stays well inside the existing **25,000-bar**, **3 MB CSV**, and **4 MB** `qe_research_records` payload ceilings; no cap increase or Supabase schema migration is required.
+- **Overlapping holdout vs. development:** Changing lookback (for example, running 60 days first and then 180 days ending on the same date) for the **same** `(symbol, template)` overlaps the already-observed/reserved recent holdout month(s) and therefore marks `holdout_reused=true` to prevent reusing an observed holdout. By contrast, a longer lookback whose **development** split overlaps an earlier run's holdout — while its own holdout months are strictly later and unreserved — or a run on a different symbol or different template is **not** marked reused (`holdout_reused=false`). Choose `180 days` (or `120 days`) before running a shorter window on the same `(symbol, template)` when seeking fresh automatic validation.
+- **Automatic dataset reuse:** When `dataset_id` is omitted, the queue reuses the newest owned historical dataset for the symbol that covers the requested `lookback_days` (allowing up to 10 calendar days of weekend/holiday slack at the window edges). If only a shorter saved dataset exists and `allow_import` is enabled with configured Alpaca paper credentials, the queue imports the requested lookback window instead of reusing the shorter dataset. Without configured Alpaca credentials (or with `allow_import: false`), it falls back to the latest owned historical dataset if one exists.
 
 ## Persistence, concurrency and recovery
 
@@ -86,9 +92,9 @@ The [OpenAI structured-output guide](https://developers.openai.com/api/docs/guid
 
 All endpoints reuse existing owner authentication:
 
-- `GET /api/research-queue/jobs`: recent jobs plus oldest unfinished jobs, dataset choices, worker observation and limits.
-- `POST /api/research-queue/jobs`: persist `{request_id, text, dataset_id: null, use_ai: false, allow_import: true}`. Extra fields are rejected.
-- `GET /api/research-queue/jobs/{id}`: owned job, frozen plan, attempts, phase and result.
+- `GET /api/research-queue/jobs`: recent jobs plus oldest unfinished jobs, dataset choices, worker observation and limits (including `default_lookback_days: 60`, `allowed_lookback_days: [30, 60, 90, 120, 180]`, and `max_lookback_days: 180`).
+- `POST /api/research-queue/jobs`: persist `{request_id, text, dataset_id: null, use_ai: false, allow_import: true, lookback_days: 60}`. `lookback_days` accepts `30`, `60`, `90`, `120`, or `180` (default `60`); values above `180` are clamped server-side to `180`, while non-positive, non-integer, or other unallowed values return HTTP 422. Extra fields are rejected.
+- `GET /api/research-queue/jobs/{id}`: owned job (including `lookback_days`), frozen plan (including `lookback_days`), attempts, phase and result.
 - `POST /api/research-queue/jobs/{id}/process`: process/recover that owned job, or return its existing status/result.
 - `POST /api/research-queue/process-next`: process the oldest available pending job; returns idle if none is available.
 
