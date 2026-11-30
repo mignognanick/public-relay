@@ -1,5 +1,7 @@
 # Automated research: idea to recorded evidence
 
+For the separately activated one-share paper worker, see [Paper execution pilot](PAPER_EXECUTION.md). The milestone description below retains its original scope.
+
 Branch `dev/automated-research`, based on merged `dev/quant-engine` at `b7a69b6`. The new default Research screen replaces manual strategy registration, backtest setup and routine stage entry with a single idea input, a persistent queue and results to review.
 
 ## Use the workflow

@@ -164,7 +164,7 @@ function registry(filter) {
   );
   if (!rows.length)
     return '<div class="empty"><h3>Your registry starts here</h3><p>Add a research idea in Strategy Lab. Existing relay strategies have not been imported or approved automatically.</p></div>';
-  return `<div class="table-wrap"><table><thead><tr><th>Strategy</th><th>Portfolio</th><th>Stage</th><th>Entry review</th></tr></thead><tbody>${rows.map((s) => `<tr><td>${escapeHTML(s.name)}<br><small>Switch ${s.enabled ? "on" : "off"}</small></td><td>${sections[s.portfolio]}</td><td>${s.stage}</td><td>${data.eligibility[s.id].eligible_for_risk_review ? "Eligible for independent risk review" : escapeHTML(data.eligibility[s.id].reasons.join(" · "))}<br><small>No execution worker</small></td></tr>`).join("")}</tbody></table></div>`;
+  return `<div class="table-wrap"><table><thead><tr><th>Strategy</th><th>Portfolio</th><th>Stage</th><th>Entry review</th></tr></thead><tbody>${rows.map((s) => `<tr><td>${escapeHTML(s.name)}<br><small>Switch ${s.enabled ? "on" : "off"}</small></td><td>${sections[s.portfolio]}</td><td>${s.stage}</td><td>${data.eligibility[s.id].eligible_for_risk_review ? "Eligible for independent risk review" : escapeHTML(data.eligibility[s.id].reasons.join(" · "))}<br><small>See Controls for paper-worker status</small></td></tr>`).join("")}</tbody></table></div>`;
 }
 function accountCard(account) {
   const connected = account && account.connected;

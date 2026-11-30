@@ -1,5 +1,7 @@
 # Recommendation-first terminal
 
+For the separately activated one-share paper worker, see [Paper execution pilot](PAPER_EXECUTION.md). The milestone description below retains its original scope.
+
 For the new default idea-to-results research workflow and automatic research stages, see [Automated Research](AUTOMATED_RESEARCH.md).
 
 The subsequent [agent shadow-mode milestone](AGENT_SHADOW_MODE.md) connects deterministic evidence workers and an optional AI CIO summary. Execution remains disconnected.

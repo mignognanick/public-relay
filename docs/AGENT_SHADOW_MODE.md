@@ -1,5 +1,7 @@
 # Agent connections and order-free shadow mode
 
+For the separately activated one-share paper worker, see [Paper execution pilot](PAPER_EXECUTION.md). The milestone description below retains its original scope.
+
 Branch `dev/agent-shadow-mode` builds on merged `dev/quant-engine` at `76cbee1`. This milestone connects evidence collection and recommendations. It does **not** activate paper trading or connect an execution worker.
 
 ## What works
