@@ -590,6 +590,183 @@ console.log(
   "Alpha schema alignment migration: new columns, nullable failed alpha_version, snapshot RLS and append-only grants passed.",
 );
 
+await db.exec("reset role");
+await db.exec(
+  readFileSync(
+    "supabase/migrations/20261130180000_cio_daily_attempts.sql",
+    "utf8",
+  ),
+);
+await db.exec(
+  `set role authenticated; set request.jwt.claim.sub='${owner}'; set request.jwt.claims='{}';`,
+);
+const initialUsage = (await db.query("select qe_cio_usage(2, 120) as u")).rows[0].u;
+assert.equal(initialUsage.limit, 2);
+assert.equal(initialUsage.used, 0);
+assert.equal(initialUsage.pending, 0);
+assert.equal(initialUsage.remaining, 2);
+
+const res1 = (
+  await db.query("select qe_cio_reserve($1,$2,$3,$4,$5) as r", [
+    "att-1",
+    "shadow",
+    "run-1",
+    2,
+    120,
+  ])
+).rows[0].r;
+assert.equal(res1.allowed, true);
+assert.equal(res1.pending, 1);
+assert.equal(res1.remaining, 1);
+
+const resFail = (
+  await db.query("select qe_cio_reserve($1,$2,$3,$4,$5) as r", [
+    "att-fail",
+    "research",
+    "job-1",
+    2,
+    120,
+  ])
+).rows[0].r;
+assert.equal(resFail.allowed, true);
+assert.equal(resFail.remaining, 0);
+
+// Third concurrent reservation must be denied while 2 are pending
+const resBlocked = (
+  await db.query("select qe_cio_reserve($1,$2,$3,$4,$5) as r", [
+    "att-blocked",
+    "shadow",
+    "run-2",
+    2,
+    120,
+  ])
+).rows[0].r;
+assert.equal(resBlocked.allowed, false);
+assert.equal(resBlocked.remaining, 0);
+
+// Releasing a failed attempt frees its slot without consuming daily allowance
+const compFail = (
+  await db.query("select qe_cio_complete($1,$2) as c", ["att-fail", "failed"])
+).rows[0].c;
+assert.equal(compFail.updated, true);
+
+const compOk1 = (
+  await db.query("select qe_cio_complete($1,$2) as c", ["att-1", "succeeded"])
+).rows[0].c;
+assert.equal(compOk1.updated, true);
+
+// Now 1 succeeded, 0 pending -> 1 left of 2
+const midUsage = (await db.query("select qe_cio_usage(2, 120) as u")).rows[0].u;
+assert.equal(midUsage.used, 1);
+assert.equal(midUsage.pending, 0);
+assert.equal(midUsage.remaining, 1);
+
+// Reserve a 2nd attempt with 1s TTL, leave it pending, wait >1s to verify stale TTL expiry
+const resStale = (
+  await db.query("select qe_cio_reserve($1,$2,$3,$4,$5) as r", [
+    "att-stale",
+    "shadow",
+    "run-stale",
+    2,
+    1,
+  ])
+).rows[0].r;
+assert.equal(resStale.allowed, true);
+await new Promise((r) => setTimeout(r, 1100));
+const afterTtlUsage = (await db.query("select qe_cio_usage(2, 1) as u")).rows[0].u;
+assert.equal(afterTtlUsage.used, 1);
+assert.equal(afterTtlUsage.pending, 0);
+assert.equal(afterTtlUsage.remaining, 1);
+
+// Now reserve and succeed the 2nd attempt
+const res2 = (
+  await db.query("select qe_cio_reserve($1,$2,$3,$4,$5) as r", [
+    "att-2",
+    "research",
+    "job-2",
+    2,
+    1,
+  ])
+).rows[0].r;
+assert.equal(res2.allowed, true);
+await db.query("select qe_cio_complete($1,$2)", ["att-2", "succeeded"]);
+const fullUsage = (await db.query("select qe_cio_usage(2, 120) as u")).rows[0].u;
+assert.equal(fullUsage.used, 2);
+assert.equal(fullUsage.remaining, 0);
+
+// Succeeded attempt cannot be reverted or deleted
+const compAgain = (
+  await db.query("select qe_cio_complete($1,$2) as c", ["att-1", "failed"])
+).rows[0].c;
+assert.equal(compAgain.updated, false);
+await assert.rejects(
+  () => db.exec("delete from public.qe_cio_attempts"),
+  /permission denied/i,
+);
+await db.query(
+  "update public.qe_cio_attempts set status='failed' where attempt_id='att-1'",
+);
+assert.equal(
+  (
+    await db.query(
+      "select status from public.qe_cio_attempts where attempt_id='att-1'",
+    )
+  ).rows[0].status,
+  "succeeded",
+);
+// Updating immutable fields on a pending row must be rejected by trigger
+await assert.rejects(
+  () =>
+    db.query(
+      "update public.qe_cio_attempts set utc_day='2020-01-01', status='failed' where attempt_id='att-stale'",
+    ),
+  /Immutable AI attempt fields/i,
+);
+
+// Owner isolation: second user has full quota and sees zero rows
+await db.exec(
+  "set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002'",
+);
+assert.equal(
+  (await db.query("select * from public.qe_cio_attempts")).rows.length,
+  0,
+);
+const otherUsage = (await db.query("select qe_cio_usage(2, 120) as u")).rows[0].u;
+assert.equal(otherUsage.used, 0);
+assert.equal(otherUsage.remaining, 2);
+
+// Anonymous users and anon role are rejected
+await db.exec(
+  `set request.jwt.claim.sub='${owner}'; set request.jwt.claims='{"is_anonymous":true}';`,
+);
+await assert.rejects(
+  () => db.query("select qe_cio_usage(2, 120)"),
+  /Registered owner/i,
+);
+await assert.rejects(
+  () =>
+    db.query("select qe_cio_reserve($1,$2,$3,$4,$5)", [
+      "anon-att",
+      "shadow",
+      "run-a",
+      2,
+      120,
+    ]),
+  /Registered owner/i,
+);
+await db.exec("reset role; set role anon");
+await assert.rejects(
+  () => db.exec("select * from public.qe_cio_attempts"),
+  /permission denied/i,
+);
+await assert.rejects(
+  () => db.query("select qe_cio_usage(2, 120)"),
+  /permission denied/i,
+);
+console.log(
+  "CIO daily attempts migration: reservations, failure release, TTL expiry, immutability, RLS and anonymous denial passed.",
+);
+
 await db.close();
 console.log(
   "Migration: ownership, RLS, append-only audit, version conflicts, anonymous denial and PAPER constraint passed.",

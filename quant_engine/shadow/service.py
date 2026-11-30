@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 from datetime import datetime, timedelta, timezone
 from uuid import NAMESPACE_URL, uuid5
 
@@ -11,12 +12,21 @@ from quant_engine.backtesting.engine import TEMPLATES
 from quant_engine.backtesting.models import Model, Parameters
 from quant_engine.backtesting.store import ResearchStore
 from quant_engine.backtesting.symbols import SUPPORTED_RESEARCH_SYMBOL_SET
-from quant_engine.dashboard.store import Conflict
+from quant_engine.dashboard.store import Conflict, Unavailable
 from quant_engine.shadow.agents import market_agent, research_agent, risk_agent
-from quant_engine.shadow.cio import configured, summarize
+from quant_engine.shadow.cio import (
+    CioBudgetStore,
+    CioQuota,
+    configured,
+    daily_limit,
+    format_allowance,
+    summarize,
+)
 from quant_engine.terminal.models import VisualEvent
 from quant_engine.terminal.recommendations import new_proposal
 from quant_engine.terminal.store import TerminalStore
+
+logger = logging.getLogger(__name__)
 
 
 class Cycle(Model):
@@ -36,6 +46,7 @@ class ShadowService:
         self.db = database
         self.store = TerminalStore(database)
         self.research = ResearchStore(database)
+        self.cio_budget = CioBudgetStore(database, config)
         self.config = config
         self.market_client = market_client
         self.cio_client = cio_client
@@ -63,6 +74,17 @@ class ShadowService:
                 "id": claims[0]["id"],
                 "status": "incomplete" if age > timedelta(minutes=2) else "running",
             }
+        ai_enabled = configured(self.config)
+        ai_quota = (
+            self.cio_budget.usage(who, now)
+            if ai_enabled
+            else CioQuota(
+                limit=daily_limit(self.config),
+                used=0,
+                pending=0,
+                remaining=daily_limit(self.config),
+            )
+        )
         return {
             "mode": "shadow_only",
             "execution_active": False,
@@ -85,7 +107,10 @@ class ShadowService:
             "latest": latest,
             "pending": pending,
             "history": [r["payload"] for r in rows],
-            "ai_configured": configured(self.config),
+            "ai_configured": ai_enabled,
+            "ai_daily_limit": ai_quota.limit,
+            "ai_attempts_used": ai_quota.used,
+            "ai_attempts_remaining": ai_quota.remaining,
             "detail": "A recent cycle is evidence of polling, not proof of a continuously running worker. No execution acknowledgement.",
         }
 
@@ -221,9 +246,24 @@ class ShadowService:
                 shadow_run_id=id,
             )
             if body.ai_summary:
+                ai_quota = (
+                    self.cio_budget.usage(who, self.clock())
+                    if configured(self.config)
+                    else None
+                )
+                limit = ai_quota.limit if ai_quota else daily_limit(self.config)
+                unit = "AI attempt" if limit == 1 else "AI attempts"
+                remaining_text = (
+                    f" ({format_allowance(ai_quota.remaining, ai_quota.limit)})"
+                    if ai_quota
+                    else ""
+                )
                 rec.update(
                     estimated_cost_usd=None,
-                    cost_basis="Optional model usage recorded in shadow report; dollar cost not computed. At most one attempted AI summary per owner per UTC day.",
+                    cost_basis=(
+                        f"Optional model usage recorded in shadow report; dollar cost not computed. "
+                        f"Shared daily limit: {limit} successful {unit} per owner per UTC day{remaining_text}."
+                    ),
                 )
             rows.append({"kind": "recommendation", "id": rec["id"], "payload": rec})
             if report["risk"]["signal"]:
@@ -283,35 +323,45 @@ class ShadowService:
                 "text": "AI CIO is not enabled; inspect deterministic agent evidence",
                 "usage": None,
             }
-        # Claim before the request. An uncertain response consumes the daily allowance;
-        # no automatic retries can duplicate a charge after a worker crash.
-        try:
-            self.store.commit(
-                *who,
-                [
-                    {
-                        "kind": "receipt",
-                        "id": "shadow-ai:"
-                        + now.astimezone(timezone.utc).date().isoformat(),
-                        "parent": "shadow_ai_budget",
-                        "payload": {
-                            "shadow_run_id": report["id"],
-                            "limit": "one attempt per UTC day",
-                        },
-                    }
-                ],
-            )
-        except Conflict:
+        reservation = self.cio_budget.reserve(who, "shadow", report["id"], now)
+        if not reservation.allowed:
             return {
                 "status": "daily_limit",
-                "text": "Daily AI attempt already used; inspect deterministic agent evidence",
+                "text": (
+                    f"Daily AI attempt limit reached ({format_allowance(reservation.remaining, reservation.limit)}); "
+                    "inspect deterministic agent evidence"
+                ),
                 "usage": None,
+                "ai_daily_limit": reservation.limit,
+                "ai_attempts_used": reservation.used,
+                "ai_attempts_remaining": reservation.remaining,
             }
-        return summarize(
-            {
-                k: report[k]
-                for k in ("symbol", "template", "market", "research", "risk")
-            },
-            self.config,
-            self.cio_client,
-        )
+        try:
+            result = summarize(
+                {
+                    k: report[k]
+                    for k in ("symbol", "template", "market", "research", "risk")
+                },
+                self.config,
+                self.cio_client,
+            )
+        except Exception:
+            try:
+                self.cio_budget.release(who, reservation.attempt_id, self.clock())
+            except Unavailable:
+                logger.warning(
+                    "Failed to release pending AI attempt %s after error; TTL will expire it",
+                    reservation.attempt_id,
+                )
+            raise
+        if result.get("status") == "completed":
+            self.cio_budget.succeed(who, reservation.attempt_id, self.clock())
+        else:
+            try:
+                self.cio_budget.release(who, reservation.attempt_id, self.clock())
+            except Unavailable:
+                logger.warning(
+                    "Failed to release pending AI attempt %s after failed response; TTL will expire it",
+                    reservation.attempt_id,
+                )
+        return result

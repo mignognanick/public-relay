@@ -102,6 +102,13 @@ assert.equal(
   first.history.length,
 );
 assert.equal((await request("/api/state")).version, state.version);
+// Verify AI allowance label renders configured limit and remaining count
+new Script(`
+  terminal.shadow = { ...terminal.shadow, ai_configured: true, ai_daily_limit: 5, ai_attempts_used: 3, ai_attempts_remaining: 2 };
+  render();
+`).runInContext(dom.getInternalVMContext());
+assert.match(q("#shadow-panel").textContent, /2 of 5 AI attempts left today \(UTC\)/);
+assert.doesNotMatch(q("#shadow-panel").textContent, /one attempt per UTC day/i);
 assert.equal(errors.length, 0, errors.join("\n"));
 console.log(
   "Shadow DOM: completed-run selection, disabled paid AI, missing-provider evidence, configuration acknowledgement, no execution and duplicate prevention passed.",

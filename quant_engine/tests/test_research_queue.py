@@ -1,6 +1,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import threading
+import time
 from uuid import uuid4
 
 import httpx
@@ -16,6 +18,7 @@ from quant_engine.dashboard.store import SQLiteStore, Conflict
 from quant_engine.research_queue.planner import rules, interpret
 from quant_engine.research_queue.service import QueueService, Idea, gates
 from quant_engine.research_queue.worker import run as worker_run
+from quant_engine.shadow.cio import CioBudgetStore
 
 TOKEN = "queue-local-test-token-at-least-32-characters"
 WHO = ("local-operator", TOKEN)
@@ -298,21 +301,35 @@ def test_ai_interpreter_schema_no_tools_and_explicit_opt_in(setup):
         )
 
     http = httpx.Client(transport=httpx.MockTransport(handle))
-    cfg = {"QE_CIO_ENABLED": "true", "QE_CIO_API_KEY": "fake", "QE_CIO_MODEL": "test"}
+    cfg = {
+        "QE_CIO_ENABLED": "true",
+        "QE_CIO_API_KEY": "fake",
+        "QE_CIO_MODEL": "test",
+        "QE_CIO_DAILY_LIMIT": "2",
+    }
     svc = QueueService(db, cfg, ai_client=http)
+    assert svc.overview(WHO)["ai_daily_limit"] == 2
+    assert svc.overview(WHO)["ai_attempts_remaining"] == 2
     b = idea()
     svc.enqueue(WHO, b)
     svc.next(WHO)
     assert calls == []
-    b = idea(use_ai=True)
-    svc.enqueue(WHO, b)
-    job = svc.next(WHO)
-    assert (
-        job["status"] == "completed" and job["plan"]["ai_usage"]["total_tokens"] == 50
-    )
+    for used in (1, 2):
+        b = idea(use_ai=True)
+        svc.enqueue(WHO, b)
+        job = svc.next(WHO)
+        assert (
+            job["status"] == "completed"
+            and job["plan"]["ai_usage"]["total_tokens"] == 50
+        )
+        ov = svc.overview(WHO)
+        assert ov["ai_attempts_used"] == used
+        assert ov["ai_attempts_remaining"] == 2 - used
     svc.enqueue(WHO, idea(use_ai=True))
-    assert svc.next(WHO)["status"] == "blocked"
-    assert len(calls) == 1
+    blocked = svc.next(WHO)
+    assert blocked["status"] == "blocked"
+    assert "0 of 2 AI attempts left today" in blocked["result"]["reason"]
+    assert len(calls) == 2
     malicious = httpx.Client(
         transport=httpx.MockTransport(
             lambda r: httpx.Response(
@@ -336,6 +353,139 @@ def test_ai_interpreter_schema_no_tools_and_explicit_opt_in(setup):
     )
     with pytest.raises(ValueError):
         interpret("test", cfg, malicious)
+
+
+def test_research_ai_failure_does_not_consume_and_shares_pool_with_shadow(setup):
+    _, db, svc = setup
+    data(svc)
+    now = datetime(2026, 11, 27, 15, 0, 0, tzinfo=timezone.utc)
+    cfg = {
+        "QE_CIO_ENABLED": "true",
+        "QE_CIO_API_KEY": "fake",
+        "QE_CIO_MODEL": "test",
+        "QE_CIO_DAILY_LIMIT": "2",
+    }
+
+    # Failing OpenAI responses (500 and timeout) do not consume an attempt
+    for handler in (
+        lambda r: httpx.Response(503, text="overloaded"),
+        lambda r: (_ for _ in ()).throw(httpx.TimeoutException("timeout", request=r)),
+    ):
+        fail_http = httpx.Client(transport=httpx.MockTransport(handler))
+        q_fail = QueueService(db, cfg, ai_client=fail_http, clock=lambda: now)
+        j = idea(use_ai=True)
+        q_fail.enqueue(WHO, j)
+        res = q_fail.next(WHO)
+        assert res["status"] == "blocked"
+        ov = q_fail.overview(WHO)
+        assert ov["ai_attempts_used"] == 0 and ov["ai_attempts_remaining"] == 2
+
+    # Consume 1 attempt from shadow source directly via shared budget
+    budget = CioBudgetStore(db, cfg)
+    r_shadow = budget.reserve(WHO, "shadow", "shadow-run-1", now)
+    assert r_shadow.allowed
+    budget.succeed(WHO, r_shadow.attempt_id, now)
+
+    ok_calls = []
+
+    def ok_handle(r):
+        ok_calls.append(r)
+        return httpx.Response(
+            200,
+            json={
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [
+                            {
+                                "type": "output_text",
+                                "text": '{"template":"orb_bull","symbol":"SPY","explanation":"OK"}',
+                            }
+                        ],
+                    }
+                ],
+                "usage": {"total_tokens": 20},
+            },
+        )
+
+    ok_http = httpx.Client(transport=httpx.MockTransport(ok_handle))
+    q_ok = QueueService(db, cfg, ai_client=ok_http, clock=lambda: now)
+    assert q_ok.overview(WHO)["ai_attempts_used"] == 1
+    assert q_ok.overview(WHO)["ai_attempts_remaining"] == 1
+
+    # 2nd attempt (from research) succeeds and exhausts the shared limit=2
+    j1 = idea(use_ai=True)
+    q_ok.enqueue(WHO, j1)
+    assert q_ok.next(WHO)["status"] == "completed"
+    assert q_ok.overview(WHO)["ai_attempts_remaining"] == 0
+
+    # 3rd attempt is blocked with remaining count message
+    j2 = idea(use_ai=True)
+    q_ok.enqueue(WHO, j2)
+    blocked = q_ok.next(WHO)
+    assert blocked["status"] == "blocked"
+    assert "0 of 2 AI attempts left today" in blocked["result"]["reason"]
+    assert len(ok_calls) == 1
+
+
+def test_research_ai_concurrent_reservations_respect_limit(setup):
+    _, db, svc = setup
+    data(svc)
+    now = datetime(2026, 11, 27, 15, 0, 0, tzinfo=timezone.utc)
+    cfg = {
+        "QE_CIO_ENABLED": "true",
+        "QE_CIO_API_KEY": "fake",
+        "QE_CIO_MODEL": "test",
+        "QE_CIO_DAILY_LIMIT": "2",
+    }
+    calls = []
+    lock = threading.Lock()
+
+    def slow_ai(r):
+        time.sleep(0.05)
+        with lock:
+            calls.append(r)
+        return httpx.Response(
+            200,
+            json={
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [
+                            {
+                                "type": "output_text",
+                                "text": '{"template":"orb_bull","symbol":"SPY","explanation":"OK"}',
+                            }
+                        ],
+                    }
+                ],
+                "usage": {"total_tokens": 15},
+            },
+        )
+
+    http = httpx.Client(transport=httpx.MockTransport(slow_ai))
+    q = QueueService(db, cfg, ai_client=http, clock=lambda: now)
+    jobs = [idea(use_ai=True) for _ in range(5)]
+    for j in jobs:
+        q.enqueue(WHO, j)
+
+    barrier = threading.Barrier(5)
+
+    def run_one(job):
+        worker = QueueService(db, cfg, ai_client=http, clock=lambda: now)
+        barrier.wait()
+        return worker.process(WHO, str(job.request_id))["status"]
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        statuses = list(pool.map(run_one, jobs))
+
+    assert statuses.count("completed") == 2
+    assert statuses.count("blocked") == 3
+    assert len(calls) == 2
+    assert q.overview(WHO)["ai_attempts_used"] == 2
+    assert q.overview(WHO)["ai_attempts_remaining"] == 0
 
 
 def test_worker_https_auth_and_no_orders():

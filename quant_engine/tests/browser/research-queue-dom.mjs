@@ -107,6 +107,19 @@ assert.equal(
   state.state.strategies.length,
 );
 await until(() => !secondButton.disabled);
+// Verify AI allowance label renders configured limit and remaining count
+new Script(`
+  terminal.queue = { ...terminal.queue, ai_configured: true, ai_daily_limit: 5, ai_attempts_used: 3, ai_attempts_remaining: 2 };
+  render();
+`).runInContext(dom.getInternalVMContext());
+assert.match(
+  q('[data-terminal="research-queue"]').textContent,
+  /2 of 5 AI attempts left today \(UTC\)/,
+);
+assert.doesNotMatch(
+  q('[data-terminal="research-queue"]').textContent,
+  /one AI attempt per UTC day/i,
+);
 assert.equal(errors.length, 0, errors.join("\n"));
 console.log(
   "Automatic research DOM: single idea input, automatic job/registration/backtest, synthetic evidence gate, chart action and unsupported-input failure passed.",
