@@ -23,7 +23,7 @@ class TerminalStore:
         rows = self.list(owner, token, kind, id=id, limit=1)
         return rows[0] if rows else None
 
-    def list(self, owner, token, kind, parent=None, id=None, limit=500):
+    def list(self, owner, token, kind, parent=None, id=None, limit=500, offset=0):
         if self.local:
             query, args = (
                 "SELECT id,parent,payload,created_at FROM qe_terminal_records WHERE owner=? AND kind=?",
@@ -35,7 +35,7 @@ class TerminalStore:
                     args.append(value)
             with self.db.connect() as conn:
                 rows = conn.execute(
-                    query + " ORDER BY created_at DESC LIMIT ?", args + [limit]
+                    query + " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?", args + [limit, offset]
                 ).fetchall()
             return [
                 dict(id=r[0], parent=r[1], payload=json.loads(r[2]), created_at=r[3])
@@ -44,8 +44,9 @@ class TerminalStore:
         params = {
             "owner": "eq." + owner,
             "kind": "eq." + kind,
-            "order": "created_at.desc",
+            "order": "created_at.desc,id.desc",
             "limit": limit,
+            "offset": offset,
         }
         for key, value in [("parent", parent), ("id", id)]:
             if value is not None:

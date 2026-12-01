@@ -1,0 +1,33 @@
+import { chromium, webkit, devices, expect } from '@playwright/test';
+import { mkdirSync } from 'node:fs';
+const output='outputs/gex-verification';
+mkdirSync(output,{recursive:true});
+for (const mode of ['desktop','iphone']) {
+ const browser=await (mode==='iphone'?webkit:chromium).launch({headless:true});
+ const context=await browser.newContext(mode==='iphone'?{...devices['iPhone 13']}:{viewport:{width:1440,height:1100}});
+ const page=await context.newPage();
+ const errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ await page.goto('http://127.0.0.1:8766');
+ await page.locator('[name=password]').fill('backtesting-local-test-token-123456789');
+ await page.getByRole('button',{name:'Open workspace'}).click();
+ await expect(page.locator('#workspace')).toBeVisible();
+ await page.locator('#nav [data-page="lab"]').click();
+ await page.locator('[data-gex="load"]').click();
+ await expect(page.locator('#gex-content')).toContainText('Settings revision');
+ const toggle=page.locator('[data-gex="toggle"]');
+ if ((await toggle.textContent()).includes('Enable')) await toggle.click();
+ await expect(page.locator('[data-gex="collect"]')).toBeEnabled();
+ await page.locator('[data-gex="collect"]').click();
+ await expect(page.locator('#gex-snapshot')).toContainText('unavailable');
+ await expect(page.locator('#gex-error')).toBeEmpty();
+ await page.locator('#gex-panel').scrollIntoViewIfNeeded();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+ await page.screenshot({path:`${output}/${mode}.png`,fullPage:true});
+ await page.locator('[data-gex="chart"]').click();
+ await expect(page.locator('#chart-dialog')).toBeVisible();
+ await expect(page.locator('#chart-error')).toBeEmpty();
+ expect(errors).toEqual([]);
+ await browser.close();
+ console.log(`${mode}: authenticated GEX enable, disconnected collection, no overflow, chart passed`);
+}

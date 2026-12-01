@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
+from quant_engine.gex.api import router as gex_router
 from quant_engine.backtesting.api import router as research_router
 from quant_engine.dashboard.alpha_api import router as alpha_router
 from quant_engine.terminal.api import router as terminal_router
@@ -155,6 +156,7 @@ def create_app(store=None, env=None, client=None, brokers_client=None, history_c
     app.include_router(alpha_router(database, identity, config=config, history_client=history_client))
     app.include_router(shadow_router(database, identity, config, history_client, cio_client))
     app.include_router(queue_router(database, identity, config, history_client, cio_client))
+    app.include_router(gex_router(database, identity, config, history_client))
 
     app.mount('/static', StaticFiles(directory=STATIC), name='static')
     return app
