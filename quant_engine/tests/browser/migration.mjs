@@ -767,6 +767,20 @@ console.log(
   "CIO daily attempts migration: reservations, failure release, TTL expiry, immutability, RLS and anonymous denial passed.",
 );
 
+await db.exec("reset role");
+await db.exec(readFileSync("supabase/migrations/20261201044230_gex_research_ledger.sql", "utf8"));
+await db.exec(`set role authenticated; set request.jwt.claim.sub='${owner}'; set request.jwt.claims='{}';`);
+for (const kind of ['gex_settings','gex_claim','gex_snapshot','gex_comparison','gex_inputs','gex_comparison_part']) {
+  await db.query("select qe_terminal_commit(null,null,'GEX test',$1::jsonb)", [JSON.stringify([{kind,id:'gex-test',payload:{version:1,enabled:true}}])]);
+}
+await assert.rejects(() => db.query("select qe_terminal_commit(null,null,'duplicate',$1::jsonb)", [JSON.stringify([{kind:'gex_claim',id:'gex-test',payload:{}}])]), /duplicate|conflict/i);
+await assert.rejects(() => db.exec("update qe_terminal_records set payload='{}' where kind='gex_snapshot'"), /permission denied/i);
+await db.exec("set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002'");
+assert.equal((await db.query("select * from qe_terminal_records where kind like 'gex_%'")).rows.length, 0);
+await db.exec(`set request.jwt.claim.sub='${owner}'; set request.jwt.claims='{"is_anonymous":true}';`);
+assert.equal((await db.query("select * from qe_terminal_records where kind like 'gex_%'")).rows.length, 0);
+console.log('GEX migration: immutable owner isolation, claim uniqueness and anonymous denial passed.');
+
 await db.close();
 console.log(
   "Migration: ownership, RLS, append-only audit, version conflicts, anonymous denial and PAPER constraint passed.",

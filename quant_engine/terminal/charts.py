@@ -192,11 +192,8 @@ def projection(bars, cutoff, events=(), opening_minutes=15, ema_period=20):
         "as_of": iso(cutoff),
         "bar_time_basis": "bar close; intrabar data is withheld until bar completion",
         "unavailable_overlays": [k for k, v in overlays.items() if not v]
-        + (
-            []
-            if any("gamma_flip" in e.get("levels", {}) for e in shown)
-            else ["gamma_exposure", "gamma_flip"]
-        ),
+        + ([] if any(any(k.startswith("gamma_node_") for k in e.get("levels", {})) for e in shown) else ["gamma_exposure"])
+        + ([] if any("gamma_flip" in e.get("levels", {}) for e in shown) else ["gamma_flip"]),
         "last_bar_at": (
             iso(visible[-1].start + timedelta(minutes=5)) if visible else None
         ),

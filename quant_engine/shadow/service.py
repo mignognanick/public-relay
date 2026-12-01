@@ -8,6 +8,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from pydantic import Field, StrictBool
 
+from quant_engine.gex.service import GexService
 from quant_engine.backtesting.engine import TEMPLATES
 from quant_engine.backtesting.models import Model, Parameters
 from quant_engine.backtesting.store import ResearchStore
@@ -190,6 +191,13 @@ class ShadowService:
             research = research_agent(trial, result, strategy)
             risk = risk_agent(state, strategy, template, params, bars, now, id)
             report.update(market=market, research=research, risk=risk)
+            try:
+                gex = GexService(self.store.db).context(who, symbol, at=now)
+            except (Unavailable, ValueError, KeyError):
+                gex = {'status': 'unavailable', 'observational': True}
+            report['gex'] = gex
+            for observation in (market, research, risk):
+                observation['gex_context'] = {k: v for k, v in gex.items() if k != 'snapshot'}
             report["cio"] = {
                 "status": "deterministic",
                 "text": (
@@ -339,8 +347,8 @@ class ShadowService:
         try:
             result = summarize(
                 {
-                    k: report[k]
-                    for k in ("symbol", "template", "market", "research", "risk")
+                    k: report.get(k)
+                    for k in ("symbol", "template", "market", "research", "risk", "gex")
                 },
                 self.config,
                 self.cio_client,

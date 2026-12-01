@@ -3,6 +3,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from quant_engine.gex.service import GexService
 from quant_engine.backtesting.data import parse_csv, timestamp
 from quant_engine.backtesting.models import RunRequest
 from quant_engine.terminal.charts import live_bars, projection, research_events
@@ -213,6 +214,7 @@ def router(database, identity, config, run_research, history_client=None):
         symbol: str = Query(default="SPY", pattern=r"^[A-Z0-9.\-]{1,16}$"),
         as_of: datetime | None = None,
         live: bool = False,
+        gex_scope: str | None = None,
         who=Depends(identity),
     ):
         now = datetime.now(timezone.utc)
@@ -266,6 +268,17 @@ def router(database, identity, config, run_research, history_client=None):
         events += [
             r["payload"] for r in store.list(*who, "visualization", parent=symbol)
         ]
+        gex = GexService(database).context(who, symbol, gex_scope, cutoff) if gex_scope in ('0dte', '0_30d') else None
+        if gex and gex['status'] == 'available':
+            snapshot = gex['snapshot']
+            events.append(dict(id=snapshot['id'], kind='observation', source='gex_research',
+                strategy_id='observational', strategy_version=snapshot['methodology'],
+                timestamp=snapshot['available_at'], available_at=snapshot['available_at'],
+                data_as_of=snapshot['spot_at'], data_kind='delayed', market_regime='unknown',
+                risk_decision='not_evaluated', configuration_version=0,
+                reasoning='Indicative signed-OI estimate; no dealer inventory or support/resistance inference',
+                levels={'gamma_node_'+str(i): n['strike'] for i,n in enumerate(snapshot['selected_nodes'])},
+                indicators={}, trendlines={}, broker_result={}))
         projected = projection(
             bars,
             cutoff,
@@ -275,6 +288,7 @@ def router(database, identity, config, run_research, history_client=None):
         )
         return {
             **projected,
+            "gex_context": gex,
             "symbol": symbol,
             "data_kind": kind,
             "source": source,
