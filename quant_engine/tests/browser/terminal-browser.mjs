@@ -24,7 +24,7 @@ for (const mode of ["desktop", "iphone"]) {
     }),
   );
   try {
-    await page.goto("http://127.0.0.1:8766");
+    await page.goto("http://127.0.0.1:8766/advanced");
     await page
       .locator("[name=password]")
       .fill("backtesting-local-test-token-123456789");

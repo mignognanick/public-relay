@@ -8,7 +8,7 @@ import pytest
 
 from quant_engine.risk import ExitRequest, FileStateStore, InMemoryStateStore, Reason
 from quant_engine.tests.support import make_engine, option_entry, snapshot
-from quant_engine.tests.workers import submit_entries
+from quant_engine.tests.workers import submit_entries, observe_loss
 
 # 1 contract at 1.20 risks 120. The 0.50% aggregate on 100k is 500, so exactly 4 fit.
 EXPECTED_APPROVALS = 4
@@ -107,3 +107,19 @@ def test_kill_switch_engaged_before_a_burst_blocks_every_entry():
     decisions = _race(engine, [f"k{n}" for n in range(16)])
     assert all(d.reasons == (Reason.KILL_SWITCH,) for d in decisions)
     assert engine.status()["positions"] == {}
+
+
+@pytest.mark.parametrize("executor", ["threads", "processes"])
+def test_loss_observations_latch_atomically_during_recoveries(tmp_path, executor):
+    path=str(tmp_path/"observed-risk.json")
+    samples=[(path,"100000"),(path,"99000"),(path,"100000"),(path,"97000")]*4
+    if executor=="processes":
+        with multiprocessing.get_context("spawn").Pool(processes=4) as pool:
+            pool.starmap(observe_loss,samples)
+    else:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(lambda args:observe_loss(*args),samples))
+    engine=make_engine(store=FileStateStore(path))
+    assert engine.status()["kill_switch"]["engaged"]
+    assert not engine.evaluate_entry(option_entry("after-observation"),snapshot()).approved
+    assert engine.status()["positions"]=={}

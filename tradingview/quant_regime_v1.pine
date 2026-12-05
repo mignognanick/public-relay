@@ -1,0 +1,52 @@
+//@version=6
+indicator("Quant Engine · Confirmed regime v1", overlay=true)
+fastLength = input.int(20, "Fast EMA", minval=2)
+slowLength = input.int(50, "Slow EMA", minval=3)
+diLength = input.int(14, "DI length", minval=2)
+adxLength = input.int(14, "ADX smoothing", minval=2)
+trendAdx = input.float(18, "Trending ADX", minval=1)
+strongAdx = input.float(28, "Strong ADX", minval=1)
+strongDistance = input.float(0.25, "Strong EMA separation / ATR", minval=0)
+atrLength = input.int(14, "ATR length", minval=2)
+atrBaseLength = input.int(50, "ATR baseline length", minval=2)
+highVolRatio = input.float(1.5, "High volatility ATR / baseline", minval=1)
+heartbeatBars = input.int(1, "Heartbeat every confirmed bars", minval=1, maxval=20)
+secret = input.string("", "Private webhook secret (do not publish)")
+stream = input.string("primary", "Unique alert instance ID")
+fast = ta.ema(close, fastLength)
+slow = ta.ema(close, slowLength)
+vwap = ta.vwap(hlc3)
+[plusDI, minusDI, adx] = ta.dmi(diLength, adxLength)
+atr = ta.atr(atrLength)
+atrBase = ta.sma(atr, atrBaseLength)
+ready = not na(vwap) and not na(adx) and not na(atrBase) and atr > 0 and atrBase > 0 and not na(time_close)
+bull = fast > slow and close > vwap and plusDI > minusDI
+bear = fast < slow and close < vwap and minusDI > plusDI
+strong = adx >= math.max(trendAdx, strongAdx) and math.abs(fast-slow) / atr >= strongDistance
+candidate = ready and adx >= trendAdx and bull ? (strong ? "strong_bullish" : "bullish") : ready and adx >= trendAdx and bear ? (strong ? "strong_bearish" : "bearish") : "sideways"
+vol = ready and atr / atrBase >= highVolRatio
+var string confirmed = "unavailable"
+var bool confirmedVol = false
+var int lastSent = na
+escapeJson(string value) =>
+    str.replace_all(str.replace_all(str.replace_all(value, "\\", "\\\\"), "\"", "\\\""), "\n", "\\n")
+if barstate.isconfirmed and ready
+    changed = candidate != confirmed or vol != confirmedVol
+    confirmed := candidate
+    confirmedVol := vol
+    due = na(lastSent) or bar_index-lastSent >= heartbeatBars
+    if barstate.isrealtime and (changed or due) and str.length(secret) >= 32
+        eventId = syminfo.ticker + ":" + timeframe.period + ":" + str.tostring(time_close) + ":v1:" + stream
+        stamp = str.format_time(time_close, "yyyy-MM-dd'T'HH:mm:ss'Z'", "UTC")
+        message = '{"passphrase":"' + escapeJson(secret) + '","kind":"regime","symbol":"' + syminfo.ticker + '","regime":"' + confirmed + '","high_volatility":' + (confirmedVol ? 'true' : 'false') + ',"timestamp":"' + stamp + '","indicator_version":"qe-regime-v1","timeframe":"' + timeframe.period + '","event_id":"' + escapeJson(eventId) + '"}'
+        alert(message, alert.freq_once_per_bar_close)
+        lastSent := bar_index
+plot(fast, "Fast EMA", color=color.aqua)
+plot(slow, "Slow EMA", color=color.orange)
+plot(vwap, "Session VWAP", color=color.purple)
+shade = confirmed == "strong_bullish" ? color.green : confirmed == "bullish" ? color.teal : confirmed == "strong_bearish" ? color.red : confirmed == "bearish" ? color.maroon : color.gray
+bgcolor(color.new(shade, 92))
+var table badge = table.new(position.top_right, 1, 2)
+if barstate.islast
+    table.cell(badge, 0, 0, confirmed, bgcolor=shade, text_color=color.white)
+    table.cell(badge, 0, 1, confirmed == "unavailable" ? "Unavailable" : confirmedVol ? "HIGH VOLATILITY" : "Normal volatility", bgcolor=confirmedVol ? color.orange : color.gray, text_color=color.white)

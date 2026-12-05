@@ -12,3 +12,8 @@ def submit_entries(path: str, ids: list[str]) -> list[tuple[str, bool, int]]:
         decision = engine.evaluate_entry(option_entry(request_id, requested_qty=1), snapshot())
         results.append((request_id, decision.approved, decision.qty or 0))
     return results
+
+
+def observe_loss(path, equity):
+    engine = make_engine(store=FileStateStore(path))
+    return engine.observe_account(snapshot(equity=equity,day_start_equity="100000",week_start_equity="100000"))

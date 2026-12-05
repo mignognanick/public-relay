@@ -1,0 +1,41 @@
+import { JSDOM, VirtualConsole } from 'jsdom';
+import { readFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+import { Script } from 'node:vm';
+const errors=[],vc=new VirtualConsole();vc.on('jsdomError',e=>errors.push(e.message));
+const dom=new JSDOM(readFileSync('quant_engine/dashboard/static/core.html','utf8'),{
+  url:'http://127.0.0.1:8766',runScripts:'outside-only',virtualConsole:vc
+});
+const w=dom.window,q=s=>w.document.querySelector(s);
+w.structuredClone=structuredClone;
+w.fetch=(p,o)=>fetch(new URL(p,'http://127.0.0.1:8766'),o);
+w.HTMLDialogElement.prototype.showModal=function(){this.setAttribute('open','');};
+w.HTMLDialogElement.prototype.close=function(){this.removeAttribute('open');};
+new Script(readFileSync('quant_engine/dashboard/static/core.js','utf8')).runInContext(dom.getInternalVMContext());
+const submit=f=>f.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+async function until(fn){for(let n=0;n<200;n++){if(fn())return;await new Promise(r=>setTimeout(r,20));}throw Error(q('#message').textContent+' '+q('#login-error').textContent);}
+q('[name=password]').value='backtesting-local-test-token-123456789';submit(q('#login-form'));
+await until(()=>!q('#workspace').hidden);
+assert.equal(w.document.querySelectorAll('nav button').length,4);
+assert.match(q('#content').textContent,/Regime missing/);
+assert.match(q('#content').textContent,/disconnected or stale/);
+q('[data-page=strategies]').click();
+const f=q('[data-form=strategy]');
+f.elements.id.value='dom-test';f.elements.name.value='UI strategy <unsafe>';
+submit(f);await until(()=>q('[data-action=templates]'));
+assert.equal(q('#content unsafe'),null);
+q('[data-action=templates]').click();await until(()=>q('#templates').open);
+assert.match(q('#template-text').textContent,/SAME_UNIQUE_ENTRY_ID/);
+assert.ok(!q('#template-text').textContent.includes('backtesting-local-test-token'));
+q('#close-template').click();
+q('[data-page=home]').click();q('[data-action=switch]').click();
+await until(()=>q('#message').textContent.includes('Check the supplied settings'));
+assert.match(q('#content').textContent,/Strategy paused|Globally paused/);
+q('[data-action=pause]').click();await until(()=>q('[data-action=pause]').textContent==='Pause new entries');
+q('[data-page=activity]').click();assert.match(q('#content').textContent,/Reviewed TradingView strategy/);
+q('[data-page=settings]').click();assert.equal(q('a[href="/advanced"]').textContent,'Open existing advanced workspace');
+q('#theme').click();assert.ok(w.document.body.classList.contains('light'));
+q('#logout').click();assert.ok(q('#workspace').hidden);assert.equal(q('#content').textContent,'');
+assert.deepEqual(errors,[]);
+dom.window.close();
+console.log('Core DOM: authenticated real API, registration, evidence gate, templates, pause, audit, navigation, theme and logout passed.');

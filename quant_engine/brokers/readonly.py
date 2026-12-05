@@ -1,4 +1,5 @@
 """Read-only Alpaca paper and Public.com snapshots. No order-submission paths."""
+from decimal import Decimal, InvalidOperation
 from urllib.parse import urlparse
 
 import httpx
@@ -52,6 +53,14 @@ def _text(value):
     if value is None or value == '':
         return None
     return str(value)
+
+
+def _daily_change(account):
+    try:
+        equity, previous = Decimal(account['equity']), Decimal(account['last_equity'])
+        return str(equity - previous) if equity.is_finite() and previous.is_finite() else None
+    except (InvalidOperation, KeyError, TypeError, ValueError):
+        return None
 
 
 def disconnected(broker_id, name):
@@ -109,6 +118,7 @@ class AlpacaPaperClient:
             'message': 'Paper account · read only',
             'balances': {
                 'equity': _text(account.get('equity')),
+                'daily_pnl': _daily_change(account),
                 'cash': _text(account.get('cash')),
                 'buying_power': _text(account.get('buying_power')),
                 'portfolio_value': _text(account.get('portfolio_value')),

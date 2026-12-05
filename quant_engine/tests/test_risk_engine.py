@@ -567,3 +567,20 @@ def test_writes_leave_no_temp_files(tmp_path):
     for n in range(5):
         engine.evaluate_entry(option_entry(f"e{n}", requested_qty=1), snapshot())
     assert sorted(p.name for p in tmp_path.iterdir()) == ["risk.json", "risk.json.lock"]
+
+
+@pytest.mark.parametrize("data", [snapshot(equity="NaN"), snapshot(as_of=NOW-timedelta(minutes=5))])
+def test_account_observer_rejects_invalid_or_stale_samples_without_mutating(data):
+    engine=make_engine()
+    before=engine.store.read().to_json()
+    with pytest.raises(InvalidRequest):
+        engine.observe_account(data)
+    assert engine.store.read().to_json()==before
+
+
+def test_observer_does_not_reserve_or_clear_kill_switch():
+    engine=make_engine()
+    engine.engage_kill_switch("manual hold", "reviewer")
+    engine.observe_account(snapshot())
+    assert not engine.status()["positions"]
+    assert engine.status()["kill_switch"]["engaged"]

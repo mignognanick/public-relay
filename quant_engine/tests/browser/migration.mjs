@@ -767,6 +767,30 @@ console.log(
   "CIO daily attempts migration: reservations, failure release, TTL expiry, immutability, RLS and anonymous denial passed.",
 );
 
+
+await db.exec("reset role");
+await db.exec(readFileSync("supabase/migrations/20261205080209_core_webhook_relay.sql","utf8"));
+await db.exec(`set role authenticated; set request.jwt.claim.sub='${owner}'; set request.jwt.claims='{"is_anonymous":false}';`);
+const coreRows=[
+ {kind:'core_signal',id:'entry-test',payload:{event:{intent:'entry'}}},
+ {kind:'core_signal',id:'exit-test',payload:{event:{intent:'exit'}}},
+];
+await db.query("select qe_terminal_commit(null,null,$1,$2)",['Core test',JSON.stringify(coreRows)]);
+let pending=(await db.query("select * from qe_core_pending()")).rows;
+assert.equal(pending.length,2);
+assert.equal(pending[0].id,'exit-test');
+await assert.rejects(()=>db.query("select qe_terminal_commit(null,null,$1,$2)",['Duplicate',JSON.stringify(coreRows)]),/duplicate|conflict/i);
+await db.query("select qe_terminal_commit(null,null,$1,$2)",['Complete',JSON.stringify([{kind:'core_result',id:'exit-test',payload:{status:'submitted'}}])]);
+assert.equal((await db.query("select * from qe_core_pending()")).rows.length,1);
+await db.exec("set request.jwt.claim.sub='00000000-0000-0000-0000-000000000002'");
+assert.equal((await db.query("select * from qe_core_pending()")).rows.length,0);
+await db.exec(`set request.jwt.claim.sub='${owner}'; set request.jwt.claims='{"is_anonymous":true}';`);
+assert.equal((await db.query("select * from qe_core_pending()")).rows.length,0);
+assert.equal((await db.query("select * from qe_terminal_records where kind like 'core_%'")).rows.length,0);
+await assert.rejects(()=>db.query("select qe_terminal_commit(null,null,$1,$2)",['Anonymous',JSON.stringify([{kind:'core_config',id:'x',payload:{}}])]),/Registered|anonymous|permission/i);
+await db.exec("reset role; set role anon");
+await assert.rejects(()=>db.query("select * from qe_core_pending()"),/permission/i);
+console.log("Core relay migration: queue ordering, deduplication, owner isolation, anonymous denial and completion passed.");
 await db.close();
 console.log(
   "Migration: ownership, RLS, append-only audit, version conflicts, anonymous denial and PAPER constraint passed.",

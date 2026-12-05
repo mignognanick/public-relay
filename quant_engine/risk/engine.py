@@ -113,35 +113,14 @@ class RiskEngine:
             return self._reject(entry.request_id, Reason.KILL_SWITCH,
                                 f"kill switch engaged: {state.kill_switch.get('reason') or 'no reason recorded'}")
 
-        day, week = self._periods(now)
+        metrics, blocked = self._loss_gate(state, account, now, entry.request_id)
+        if blocked is not None:
+            return blocked
         equity = account.equity
-        day_start = self._baseline(state, "day", day, equity, account.day_start_equity)
-        week_start = self._baseline(state, "week", week, equity, account.week_start_equity)
-        day_loss = max(Decimal(0), day_start - equity)
-        week_loss = max(Decimal(0), week_start - equity)
-        day_limit = pct_of(day_start, self.config.daily_loss_limit_pct)
-        week_limit = pct_of(week_start, self.config.weekly_loss_limit_pct)
-        metrics: dict[str, Any] = {
-            "day": day, "week": week, "equity": _money(equity),
-            "day_start_equity": _money(day_start), "week_start_equity": _money(week_start),
-            "day_loss": _money(day_loss), "week_loss": _money(week_loss),
-            "day_loss_limit": _money(day_limit), "week_loss_limit": _money(week_limit),
-            "open_risk": _money(state.open_risk), "gross_exposure": _money(state.gross_exposure),
-        }
-
-        if week_loss >= week_limit or state.lockouts.get("week") == week:
-            state.lockouts["week"] = week
-            if self.config.kill_switch_on_weekly_breach and not state.kill_switch.get("engaged"):
-                self._set_kill_switch(state, True, f"weekly loss limit breached in {week}", ENGINE_ACTOR, now)
-            return self._reject(entry.request_id, Reason.WEEKLY_LOSS_LIMIT,
-                                f"weekly loss {_money(week_loss)} reached the {_money(week_limit)} limit for {week}",
-                                metrics)
-        if day_loss >= day_limit or state.lockouts.get("day") == day:
-            state.lockouts["day"] = day
-            return self._reject(entry.request_id, Reason.DAILY_LOSS_LIMIT,
-                                f"daily loss {_money(day_loss)} reached the {_money(day_limit)} limit for {day}",
-                                metrics)
-
+        day_limit, week_limit = metrics["_day_limit"], metrics["_week_limit"]
+        day_loss, week_loss = metrics.pop("_day_loss"), metrics.pop("_week_loss")
+        metrics.pop("_day_limit")
+        metrics.pop("_week_limit")
         per_unit = risk_per_unit(entry.side, entry.entry_price, entry.stop_price, entry.multiplier,
                                  entry.cost_per_unit)
         per_unit_exposure = exposure_per_unit(entry.entry_price, entry.multiplier)
@@ -186,6 +165,51 @@ class RiskEngine:
         metrics["reduced_from"] = entry.requested_qty if entry.requested_qty and entry.requested_qty > qty else None
         return RiskDecision(approved=True, action=Action.ENTRY, request_id=entry.request_id, qty=qty,
                             planned_risk=record.planned_risk, detail=metrics)
+
+    def observe_account(self, snapshot: AccountSnapshot) -> dict[str, Any]:
+        """Latch observed losses between signals without reserving an entry."""
+        now = self.clock()
+        account = validate_snapshot(snapshot, now)
+        if (now - account.as_of).total_seconds() > self.config.max_snapshot_age_seconds:
+            raise InvalidRequest("Account snapshot is stale")
+        with self.store.transaction() as state:
+            metrics, blocked = self._loss_gate(state, account, now, "account-monitor")
+            return {"metrics": {k: v for k, v in metrics.items() if not k.startswith("_")},
+                    "blocked": blocked.as_dict() if blocked else None}
+
+    def _loss_gate(self, state: RiskState, account: ValidSnapshot, now: datetime,
+                   request_id: str) -> tuple[dict[str, Any], Optional[RiskDecision]]:
+        day, week = self._periods(now)
+        equity = account.equity
+        day_start = self._baseline(state, "day", day, equity, account.day_start_equity)
+        week_start = self._baseline(state, "week", week, equity, account.week_start_equity)
+        day_loss = max(Decimal(0), day_start - equity)
+        week_loss = max(Decimal(0), week_start - equity)
+        day_limit = pct_of(day_start, self.config.daily_loss_limit_pct)
+        week_limit = pct_of(week_start, self.config.weekly_loss_limit_pct)
+        metrics: dict[str, Any] = {
+            "day": day, "week": week, "equity": _money(equity),
+            "day_start_equity": _money(day_start), "week_start_equity": _money(week_start),
+            "day_loss": _money(day_loss), "week_loss": _money(week_loss),
+            "day_loss_limit": _money(day_limit), "week_loss_limit": _money(week_limit),
+            "open_risk": _money(state.open_risk), "gross_exposure": _money(state.gross_exposure),
+        }
+
+        if week_loss >= week_limit or state.lockouts.get("week") == week:
+            state.lockouts["week"] = week
+            if self.config.kill_switch_on_weekly_breach and not state.kill_switch.get("engaged"):
+                self._set_kill_switch(state, True, f"weekly loss limit breached in {week}", ENGINE_ACTOR, now)
+            return metrics, self._reject(request_id, Reason.WEEKLY_LOSS_LIMIT,
+                                f"weekly loss {_money(week_loss)} reached the {_money(week_limit)} limit for {week}",
+                                metrics)
+        if day_loss >= day_limit or state.lockouts.get("day") == day:
+            state.lockouts["day"] = day
+            return metrics, self._reject(request_id, Reason.DAILY_LOSS_LIMIT,
+                                f"daily loss {_money(day_loss)} reached the {_money(day_limit)} limit for {day}",
+                                metrics)
+
+        metrics.update(_day_limit=day_limit, _week_limit=week_limit, _day_loss=day_loss, _week_loss=week_loss)
+        return metrics, None
 
     def confirm_entry_fill(self, position_id: str, filled_qty: Any,
                            fill_price: Any = None) -> dict[str, Any]:

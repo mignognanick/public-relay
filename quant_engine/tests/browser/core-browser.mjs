@@ -1,0 +1,46 @@
+import { chromium, webkit, devices, expect } from '@playwright/test';
+import { mkdirSync, writeFileSync } from 'node:fs';
+const output='outputs/core-relay-verification';mkdirSync(output,{recursive:true});
+const results=[];
+for(const mode of ['desktop','iphone']){
+  const browser=await (mode==='iphone'?webkit:chromium).launch({headless:true});
+  const context=await browser.newContext(mode==='iphone'?devices['iPhone 13']:{viewport:{width:1440,height:1100}});
+  const page=await context.newPage(),errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.addInitScript(()=>document.addEventListener('securitypolicyviolation',e=>{
+    window.cspViolations=(window.cspViolations||[]).concat(e.violatedDirective);
+  }));
+  try{
+    await page.goto('http://127.0.0.1:8766/');
+    await page.locator('[name=password]').fill('backtesting-local-test-token-123456789');
+    await page.getByRole('button',{name:'Open relay'}).click();
+    await expect(page.locator('#workspace')).toBeVisible();
+    await expect(page.locator('nav button')).toHaveCount(4);
+    await expect(page.locator('#content')).toContainText('Regime missing');
+    await expect(page.locator('#content')).toContainText('disconnected or stale');
+    const fit=async()=>expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBeTruthy();
+    await fit();
+    await page.screenshot({path:output+'/'+mode+'-home-dark.png',fullPage:true});
+    await page.locator('#theme').click();
+    await page.screenshot({path:output+'/'+mode+'-home-light.png',fullPage:true});
+    await page.getByRole('button',{name:'Strategies',exact:true}).click();
+    const form=page.locator('[data-form=strategy]').first();
+    await form.locator('[name=id]').fill('browser-'+mode);
+    await form.locator('[name=name]').fill('Disposable browser strategy');
+    await form.getByRole('button',{name:'Save strategy'}).click();
+    await expect(page.getByRole('button',{name:'Webhook templates'}).last()).toBeVisible();
+    await page.getByRole('button',{name:'Webhook templates'}).last().click();
+    await expect(page.locator('#template-text')).toContainText('SAME_UNIQUE_ENTRY_ID');
+    await page.locator('#close-template').click();
+    for(const name of ['Home','Strategies','Activity','Settings']){
+      await page.locator('nav').getByRole('button',{name,exact:true}).click();
+      await expect(page.locator('#page-title')).toHaveText(name);await fit();
+    }
+    await page.locator('#logout').click();
+    await expect(page.locator('#workspace')).toBeHidden();
+    expect(errors).toEqual([]);expect(await page.evaluate(()=>window.cspViolations||[])).toEqual([]);
+    results.push({mode,status:'passed'});
+  }finally{await browser.close();}
+}
+writeFileSync(output+'/results.json',JSON.stringify(results,null,2));
+console.log(results);
