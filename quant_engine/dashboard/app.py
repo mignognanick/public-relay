@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
+from quant_engine.relay.api import router as core_router
 from quant_engine.backtesting.api import router as research_router
 from quant_engine.dashboard.alpha_api import router as alpha_router
 from quant_engine.terminal.api import router as terminal_router
@@ -30,7 +31,7 @@ class Login(BaseModel):
 
 
 def create_app(store=None, env=None, client=None, brokers_client=None, history_client=None, cio_client=None):
-    keys = ('QE_AUTH_MODE', 'QE_LOCAL_TOKEN', 'QE_SUPABASE_URL', 'QE_SUPABASE_PUBLISHABLE_KEY', 'QE_SQLITE_PATH', 'VERCEL', 'ALPACA_PAPER_KEY_ID', 'ALPACA_PAPER_SECRET_KEY', 'PUBLIC_READONLY_SECRET', 'PUBLIC_ACCOUNT_ID', 'QE_CIO_ENABLED', 'QE_CIO_API_KEY', 'QE_CIO_MODEL', 'QE_CIO_DAILY_LIMIT')
+    keys = ('QE_RELAY_OWNER_EMAIL', 'QE_RELAY_OWNER_PASSWORD', 'QE_RELAY_WEBHOOK_SECRET', 'QE_RELAY_STORAGE_TOKEN', 'QE_RELAY_OWNER_ID', 'QE_AUTH_MODE', 'QE_LOCAL_TOKEN', 'QE_SUPABASE_URL', 'QE_SUPABASE_PUBLISHABLE_KEY', 'QE_SQLITE_PATH', 'VERCEL', 'ALPACA_PAPER_KEY_ID', 'ALPACA_PAPER_SECRET_KEY', 'PUBLIC_READONLY_SECRET', 'PUBLIC_ACCOUNT_ID', 'QE_CIO_ENABLED', 'QE_CIO_API_KEY', 'QE_CIO_MODEL', 'QE_CIO_DAILY_LIMIT')
     config = {key: os.environ[key] for key in keys if key in os.environ} if env is None else dict(env)
     auth_mode = config.get('QE_AUTH_MODE', 'local')
     token = config.get('QE_LOCAL_TOKEN', '')
@@ -91,6 +92,10 @@ def create_app(store=None, env=None, client=None, brokers_client=None, history_c
 
     @app.get('/')
     def shell():
+        return FileResponse(STATIC / 'core.html')
+
+    @app.get('/advanced')
+    def advanced_shell():
         return FileResponse(STATIC / 'index.html')
 
     @app.get('/api/session')
@@ -148,6 +153,7 @@ def create_app(store=None, env=None, client=None, brokers_client=None, history_c
         version = database.save(*who, version, updated, body.action + ': ' + body.reason)
         return view(updated, version)
 
+    app.include_router(core_router(database, identity, config))
     research_routes = research_router(database, identity, config, history_client)
     app.include_router(research_routes)
     run_research = next(route.endpoint for route in research_routes.routes if route.path == "/api/research/runs" and "POST" in route.methods)

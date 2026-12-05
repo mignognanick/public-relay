@@ -2863,8 +2863,13 @@ async def reconcile_paper_positions(store: "Store", alpaca: AlpacaClient, s: "Se
 async def run_paper_alert(payload: dict, alert_id: str, day: str, now: datetime, s: "Settings",
                           store: "Store", public: "PublicClient", alpaca: AlpacaClient,
                           sleep: Callable[[float], Any], respond: Callable[..., JSONResponse],
-                          market_data: Optional["AlpacaData"] = None) -> JSONResponse:
-    """Place the Public.com-selected contract on Alpaca paper, then the exits once it fills."""
+                          market_data: Optional["AlpacaData"] = None,
+                          entry_guard: Optional[Callable[..., Any]] = None) -> JSONResponse:
+    """Place the Public.com-selected contract on Alpaca paper, then the exits once it fills.
+
+    The development core worker may inject an independent pre-submission risk guard.
+    Existing production callers omit it and retain their original behavior.
+    """
     selection: Optional[dict] = None
     entry_slot = None
     exit_slot = None
@@ -2909,6 +2914,8 @@ async def run_paper_alert(payload: dict, alert_id: str, day: str, now: datetime,
             # Closes are not checked again. A fill above the cap still has to be sellable.
             if s.max_premium is not None and limit > s.max_premium:
                 raise Reject(f"limit_price {limit} exceeds MAX_PREMIUM {s.max_premium}")
+            if entry_guard is not None:
+                o = await entry_guard({**o, "limit_price": limit}, selection)
             notional = limit * o["qty"] * 100
             reason = await store.try_consume(day, s.mode, notional, True, s, is_exit=False, exit_counts=False)
             if reason:

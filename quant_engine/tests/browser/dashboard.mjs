@@ -5,7 +5,7 @@ const browser = await chromium.launch({ headless: true });
 const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
-await page.goto("http://127.0.0.1:8766");
+await page.goto("http://127.0.0.1:8766/advanced");
 await page
   .locator("[name=password]")
   .fill("backtesting-local-test-token-123456789");
