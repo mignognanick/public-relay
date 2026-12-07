@@ -119,6 +119,36 @@ def create_app(store=None, env=None, client=None, brokers_client=None, history_c
             raise HTTPException(401, 'Sign-in failed')
         return {'access_token': response.json()['access_token']}
 
+    @app.post('/api/paper-worker/refresh-token')
+    def paper_worker_refresh_token(body: Login, who=Depends(identity)):
+        if auth_mode != 'supabase':
+            raise HTTPException(400, 'Refresh tokens are only used in Supabase authentication mode')
+        relay_owner = config.get('QE_RELAY_OWNER_ID')
+        if relay_owner and who[0] != relay_owner:
+            raise HTTPException(403, 'Owner account required')
+        try:
+            response = transport.post(url + '/auth/v1/token?grant_type=password',
+                                      headers={'apikey': public_key}, json=body.model_dump())
+        except httpx.HTTPError:
+            raise HTTPException(503, 'Authentication service unavailable') from None
+        if response.status_code != 200:
+            raise HTTPException(401, 'Sign-in failed')
+        try:
+            data = response.json()
+        except ValueError:
+            raise HTTPException(503, 'Authentication service returned an invalid response') from None
+        user = data.get('user') if isinstance(data, dict) else None
+        if not isinstance(user, dict) or user.get('is_anonymous') or user.get('id') != who[0]:
+            raise HTTPException(403, 'Credentials must match the signed-in owner')
+        access = data.get('access_token')
+        refresh = data.get('refresh_token')
+        if not isinstance(access, str) or not access or not isinstance(refresh, str) or not refresh:
+            raise HTTPException(503, 'Authentication service returned an incomplete session')
+        return JSONResponse(
+            {'access_token': access, 'refresh_token': refresh, 'expires_in': data.get('expires_in')},
+            headers={'Cache-Control': 'no-store', 'Pragma': 'no-cache'},
+        )
+
     @app.get('/api/state')
     def state(who=Depends(identity)):
         try:
