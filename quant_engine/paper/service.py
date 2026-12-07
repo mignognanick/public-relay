@@ -14,6 +14,7 @@ from quant_engine.backtesting.engine import TEMPLATES, signals
 from quant_engine.backtesting.models import Parameters
 from quant_engine.dashboard.domain import State, eligibility
 from quant_engine.owner_override import evaluate as owner_override, log as log_override
+from quant_engine.paper.auth import TokenRenewalError
 from quant_engine.research_queue.service import gates
 from quant_engine.risk.config import RiskConfig, to_decimal
 from quant_engine.risk.engine import RiskEngine
@@ -147,7 +148,10 @@ class Executor:
             return {'status': 'blocked', 'reason': 'Unreconciled risk reservations'}
         if self.journal.meta('stop_entries'):
             return {'status': 'paused', 'reason': 'Local entry pause'}
-        context = self.context()
+        try:
+            context = self.context()
+        except TokenRenewalError as exc:
+            return {'status': 'blocked', 'reason': str(exc)}
         if digest(context) != plan['context_hash']:
             return {'status': 'blocked', 'reason': 'Configuration/research changed; review a new activation plan'}
         if week(now) != plan['week']:
@@ -170,7 +174,11 @@ class Executor:
         if min(price, stop, target) <= 0 or abs(price - stop) < Decimal('.01'):
             return {'status': 'blocked', 'reason': 'Invalid bracket prices'}
         # Refresh authorization and account immediately before reservation/submission.
-        if digest(self.context()) != plan['context_hash']:
+        try:
+            fresh_context = self.context()
+        except TokenRenewalError as exc:
+            return {'status': 'blocked', 'reason': str(exc)}
+        if digest(fresh_context) != plan['context_hash']:
             return {'status': 'blocked', 'reason': 'Configuration changed during evaluation'}
         account = self.broker.account()
         if (account['id'] != plan['binding']['account'] or account.get('status') != 'ACTIVE'
