@@ -181,3 +181,24 @@ def test_worker_renews_expired_registered_session():
         httpx.Client(transport=httpx.MockTransport(transport)),email='test@example.invalid',password='test-password')
     assert dashboard.call('/state')=={'version':1}
     assert len(calls)==3
+
+
+def test_activity_survives_hosted_rows_that_already_carry_kind(tmp_path):
+    # The Supabase REST store returns each row with its own "kind"; the local SQLite store does not.
+    db = SQLiteStore(tmp_path/'core.sqlite')
+    client = TestClient(create_app(db, {'QE_LOCAL_TOKEN': TOKEN, 'QE_RELAY_WEBHOOK_SECRET': TOKEN}))
+    client.headers['Authorization'] = 'Bearer ' + TOKEN
+    from quant_engine.terminal.store import TerminalStore
+    original = TerminalStore.list
+    def hosted(self, owner, token, kind, **kw):
+        return [dict(r, kind=kind, owner=owner) for r in original(self, owner, token, kind, **kw)]
+    TerminalStore.list = hosted
+    try:
+        conf = configuration().model_dump(mode='json')
+        assert client.post('/api/core/configuration', json={'version': 0, 'configuration': conf, 'reason': 'Test review'}).status_code == 200
+        response = client.get('/api/core/activity')
+    finally:
+        TerminalStore.list = original
+    assert response.status_code == 200
+    rows = response.json()
+    assert rows and all(r['kind'].startswith('core_') for r in rows)
