@@ -24,8 +24,9 @@ from quant_engine.backtesting.models import (
     parse_research_lookback_days,
 )
 from quant_engine.backtesting.store import ResearchStore
-from quant_engine.dashboard.domain import Strategy, Command, transition
+from quant_engine.dashboard.domain import Strategy, Command, State, transition
 from quant_engine.dashboard.store import Conflict, Unavailable
+from quant_engine.owner_override import evaluate as owner_override, log as log_override
 from quant_engine.research_queue.planner import Interpretation, rules, interpret
 from quant_engine.shadow.cio import (
     CioBudgetStore,
@@ -550,6 +551,17 @@ class QueueService:
     def complete(self, who, id, plan, report):
         reasons = gates(report, plan["holdout_reused"])
         historical = report["dataset"]["kind"] == "historical"
+        waiver = (
+            owner_override(
+                report["dataset"].get("symbol"),
+                plan["request"]["template"],
+                report["holdout"]["metrics"],
+                reasons,
+                id,
+            )
+            if historical
+            else None
+        )
         target = (
             "validated" if not reasons else "backtested" if historical else "specified"
         )
@@ -628,12 +640,30 @@ class QueueService:
                         who[0],
                         self.clock(),
                     )
+            if waiver:
+                log_override(waiver, "research completion " + id)
+            if waiver and waiver["applied"]:
+                # Audit record only: the stage stays "backtested". Promotion, enabling and
+                # approval remain separate human actions and the other gates are unchanged.
+                index = next(i for i, s in enumerate(updated.strategies) if s.id == strategy.id)
+                record = {
+                    k: waiver[k]
+                    for k in (
+                        "scope", "symbol", "template", "approved_by", "approved_on", "run_id",
+                        "gate_failures", "waived", "min_trades", "max_drawdown_pct", "metrics", "note",
+                    )
+                }
+                updated.strategies[index] = Strategy.model_validate(
+                    updated.strategies[index].model_dump() | {"owner_override": record}
+                )
+                updated = State.model_validate(updated.model_dump())
             result = {
                 "status": "completed",
                 "run_id": id,
                 "stage": target,
                 "stage_updated": historical,
                 "validation_reasons": reasons,
+                "owner_override": waiver,
                 "metrics": {
                     key: report[key]["metrics"] for key in ("development", "holdout")
                 },
@@ -650,6 +680,11 @@ class QueueService:
                     "Ready for human paper review; no approval or activation performed."
                     if not reasons
                     else "Validation is incomplete: " + "; ".join(reasons)
+                )
+                + (
+                    f" Owner override on file ({waiver['scope']} only, approved {waiver['approved_by']} {waiver['approved_on']}): gate failed, waived for paper review; promotion and approval still required."
+                    if waiver and waiver["applied"]
+                    else ""
                 ),
                 version + (1 if historical else 0),
                 evidence=[

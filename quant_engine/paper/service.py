@@ -13,6 +13,7 @@ from quant_engine.backtesting.data import ET
 from quant_engine.backtesting.engine import TEMPLATES, signals
 from quant_engine.backtesting.models import Parameters
 from quant_engine.dashboard.domain import State, eligibility
+from quant_engine.owner_override import evaluate as owner_override, log as log_override
 from quant_engine.research_queue.service import gates
 from quant_engine.risk.config import RiskConfig, to_decimal
 from quant_engine.risk.engine import RiskEngine
@@ -45,6 +46,10 @@ def week(now):
 
 
 def qualified(context, now):
+    return qualify(context, now)[0]
+
+
+def qualify(context, now):
     state = State.model_validate(context['state'])
     trial, result = context['trial'], context['result']
     if result['payload'].get('status') != 'completed':
@@ -57,10 +62,15 @@ def qualified(context, now):
         raise ValueError('Only matching day-portfolio SPY/QQQ ORB/VWAP research is supported')
     evidence = research_agent(trial, result, strategy)
     reasons = evidence['reasons'] + gates(result['payload']['report'])
+    waiver = owner_override(symbol, template, result['payload']['report']['holdout']['metrics'], reasons, trial['id'])
+    if waiver and waiver['applied']:
+        reasons = []
+    elif waiver:
+        reasons += ['Owner override not applicable: ' + '; '.join(waiver['blocking_reasons'])]
     reasons += eligibility(state, strategy, now)['reasons']
     if reasons:
         raise ValueError('; '.join(reasons))
-    return state, strategy, template, symbol, Parameters.model_validate(request['parameters'])
+    return (state, strategy, template, symbol, Parameters.model_validate(request['parameters'])), waiver
 
 
 class Executor:
@@ -73,7 +83,7 @@ class Executor:
     def prepare(self, week_start_equity):
         with self.journal.locked():
             context = self.context()
-            _, strategy, template, symbol, _ = qualified(context, self.clock())
+            (_, strategy, template, symbol, _), waiver = qualify(context, self.clock())
             account = self.broker.account()
             if self.broker.positions() or self.broker.orders():
                 raise ValueError('Activation requires a dedicated, flat paper account with no open orders')
@@ -93,6 +103,10 @@ class Executor:
                     'template': template, 'symbol': symbol, 'week': week(self.clock()),
                     'week_start_equity': str(baseline), 'max_qty': 1, 'max_entries_per_day': 1,
                     'risk_limits': self.risk.config.public_view()}
+            if waiver:
+                log_override(waiver, 'paper prepare ' + plan['run_id'])
+                plan['owner_override'] = waiver
+                self.journal.event('owner_override', waiver)
             self.journal.meta('binding', binding)
             self.journal.meta('plan', plan)
             return {'plan': plan, 'approval_hash': digest(plan)}
