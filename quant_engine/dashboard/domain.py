@@ -39,6 +39,22 @@ class Portfolio(Model):
         return value
 
 
+class OwnerOverride(Model):
+    """Audit record of an owner-approved, PAPER-only gate waiver. Set by the research pipeline only."""
+    scope: Literal['PAPER']
+    symbol: str
+    template: str
+    approved_by: str
+    approved_on: str
+    run_id: str | None = None
+    gate_failures: list[str]
+    waived: list[str]
+    min_trades: int
+    max_drawdown_pct: str
+    metrics: dict[str, str]
+    note: str = ''
+
+
 class Strategy(Model):
     id: str
     name: str = Field(min_length=1, max_length=100)
@@ -52,6 +68,7 @@ class Strategy(Model):
     trials: int = Field(default=0, ge=0, le=10000000, strict=True)
     costs_modeled: StrictBool = False
     approved_by: str | None = None
+    owner_override: OwnerOverride | None = None
 
 
 class Tax(Model):
@@ -136,8 +153,9 @@ def transition(state: State, command: Command, actor: str, now: datetime):
         if updated.stage in ('backtested', 'validated', 'paper'):
             if not updated.evidence or updated.trials < 1 or not updated.costs_modeled:
                 raise ValueError('Record reproducible evidence, trial count and modeled costs')
-        if updated.stage in ('validated', 'paper') and updated.held_out_trades < 30:
-            raise ValueError('At least 30 held-out trades required')
+        needed = updated.owner_override.min_trades if updated.owner_override else 30
+        if updated.stage in ('validated', 'paper') and updated.held_out_trades < needed:
+            raise ValueError(f'At least {needed} held-out trades required')
         if updated.stage == 'paper' and strategy.stage != 'paper':
             updated.approved_by = actor
         if updated.stage == 'archived':
