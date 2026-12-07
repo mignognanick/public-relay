@@ -33,10 +33,10 @@ Set these privately on the **worker host**, not in browser code or a committed f
 | --- | --- |
 | `ALPACA_PAPER_KEY_ID` | Dedicated paper-account API key |
 | `ALPACA_PAPER_SECRET_KEY` | Dedicated paper-account secret |
-| `QE_PAPER_TOKEN` | Authenticated development dashboard owner's access token; local mode can use the same private `QE_LOCAL_TOKEN` |
+| `QE_PAPER_TOKEN` | Authenticated development dashboard owner's access token; local mode can use the same private `QE_LOCAL_TOKEN` (optional when Supabase token renewal is configured; see [PAPER_TOKEN_RENEWAL.md](PAPER_TOKEN_RENEWAL.md)) |
 | `QE_PAPER_ENABLED` | Must equal `true` **and** the run command must include `--enable-paper-orders` before writes are possible |
 
-No OpenAI key is needed for execution. Optional AI still interprets ideas/summarizes evidence without order authority. No Public/live credentials are used. For remote dashboards, use HTTPS and a registered user's access token, not a publishable key or service-role key. Session expiry blocks entries; renew the token and restart the worker with the same directory. Existing protective reconciliation does not require a functioning dashboard session.
+No OpenAI key is needed for execution. Optional AI still interprets ideas/summarizes evidence without order authority. No Public/live credentials are used. For remote dashboards, use HTTPS and a registered user's access token, not a publishable key or service-role key. For multi-hour Supabase sessions, configure automatic refresh-token rotation as documented in [PAPER_TOKEN_RENEWAL.md](PAPER_TOKEN_RENEWAL.md). Session expiry blocks new entries; existing protective reconciliation does not require a functioning dashboard session.
 
 ## Prepare, review, approve, run
 
