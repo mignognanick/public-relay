@@ -53,7 +53,7 @@ def router(database, identity, config):
     def activity(who=Depends(identity)):
         rows=[]
         for kind in ('core_event','core_result','core_config','core_worker','core_error'):
-            rows.extend(dict(kind=kind,**r) for r in control.store.list(*who,kind,limit=100))
+            rows.extend({**r,'kind':kind} for r in control.store.list(*who,kind,limit=100))
         return sorted(rows,key=lambda r:r['created_at'],reverse=True)[:200]
 
     @api.get('/templates/{strategy_id}')
