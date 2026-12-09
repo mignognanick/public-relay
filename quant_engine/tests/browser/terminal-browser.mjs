@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 const output = "outputs/terminal-verification";
 mkdirSync(output, { recursive: true });
 const capture = process.env.QE_CAPTURE_SCREENSHOTS === '1';
-const screenshot = (page, options) => capture ? page.screenshot(options) : Promise.resolve();
+const screenshot = (page, options) => capture ? page.screenshot({ ...options, fullPage: false }) : Promise.resolve();
 const results = [];
 for (const mode of ["desktop", "iphone"]) {
   const browser = await (mode === "iphone" ? webkit : chromium).launch({
@@ -161,8 +161,8 @@ for (const mode of ["desktop", "iphone"]) {
   } catch (error) {
     await screenshot(page, {
       path: `${output}/${mode}-failure.png`,
-      fullPage: true,
-    });
+      fullPage: false,
+    }).catch(() => {});
     results.push({
       mode,
       status: "failed",
