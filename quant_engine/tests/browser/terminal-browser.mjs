@@ -35,7 +35,7 @@ for (const mode of ["desktop", "iphone"]) {
     await expect(page.locator("#nav button")).toHaveCount(5);
     await expect(page.locator("#page-title")).toHaveText("Home");
     await expect(
-      page.getByText("Rules-based assistant · AI agents not connected"),
+      page.getByText("No fresh market-agent assessment is connected."),
     ).toBeVisible();
     await expect(page.locator("body")).not.toHaveText(/NaN|undefined/);
     const noOverflow = async () =>
