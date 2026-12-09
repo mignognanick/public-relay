@@ -24,6 +24,8 @@ for(const mode of ['desktop','iphone']){
     await page.locator('#theme').click();
     await page.screenshot({path:output+'/'+mode+'-home-light.png',fullPage:true});
     await page.getByRole('button',{name:'Strategies',exact:true}).click();
+    const registration=page.getByText('Register a strategy',{exact:true});
+    if(!await registration.evaluate(e=>e.parentElement.open))await registration.click();
     const form=page.locator('[data-form=strategy]').first();
     await form.locator('[name=id]').fill('browser-'+mode);
     await form.locator('[name=name]').fill('Disposable browser strategy');
@@ -35,12 +37,20 @@ for(const mode of ['desktop','iphone']){
     for(const name of ['Home','Strategies','Activity','Settings']){
       await page.locator('nav').getByRole('button',{name,exact:true}).click();
       await expect(page.locator('#page-title')).toHaveText(name);await fit();
+      await page.screenshot({path:output+'/'+mode+'-'+name.toLowerCase()+'.png',fullPage:true});
     }
     await page.locator('#logout').click();
     await expect(page.locator('#workspace')).toBeHidden();
     expect(errors).toEqual([]);expect(await page.evaluate(()=>window.cspViolations||[])).toEqual([]);
     results.push({mode,status:'passed'});
-  }finally{await browser.close();}
+  }catch(error){
+    results.push({mode,status:'failed',error:String(error)});
+    await page.screenshot({path:output+'/'+mode+'-failure.png',fullPage:true}).catch(()=>{});
+    throw error;
+  }finally{
+    writeFileSync(output+'/results.json',JSON.stringify(results,null,2));
+    await browser.close();
+  }
 }
 writeFileSync(output+'/results.json',JSON.stringify(results,null,2));
 console.log(results);
