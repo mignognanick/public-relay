@@ -86,6 +86,7 @@ for (const mode of ["desktop", "iphone"]) {
     await page
       .getByRole("button", { name: "Load synthetic demo dataset" })
       .click();
+    await expect(page.locator("#message")).toContainText("Synthetic demo saved.");
     const run = page.locator("[data-research=run]");
     await expect(run.locator("[name=dataset_id] option")).not.toHaveCount(0);
     await run.locator("[name=split_date]").fill("2024-02-12");
