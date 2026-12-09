@@ -123,7 +123,6 @@ function drawChart(result) {
       attributionLogo: false,
       background: { color: color("--panel") },
       textColor: color("--muted"),
-      attributionLogo: true,
     },
     grid: {
       vertLines: { color: color("--border") },
