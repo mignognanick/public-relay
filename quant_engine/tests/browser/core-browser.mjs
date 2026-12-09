@@ -1,6 +1,8 @@
 import { chromium, webkit, devices, expect } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 const output='outputs/core-relay-verification';mkdirSync(output,{recursive:true});
+const capture = process.env.QE_CAPTURE_SCREENSHOTS === '1';
+const screenshot = (page, options) => capture ? page.screenshot(options) : Promise.resolve();
 const results=[];
 for(const mode of ['desktop','iphone']){
   const browser=await (mode==='iphone'?webkit:chromium).launch({headless:true});
@@ -20,9 +22,9 @@ for(const mode of ['desktop','iphone']){
     await expect(page.locator('#content')).toContainText('disconnected or stale');
     const fit=async()=>expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBeTruthy();
     await fit();
-    await page.screenshot({path:output+'/'+mode+'-home-dark.png',fullPage:true});
+    await screenshot(page, {path:output+'/'+mode+'-home-dark.png',fullPage:true});
     await page.locator('#theme').click();
-    await page.screenshot({path:output+'/'+mode+'-home-light.png',fullPage:true});
+    await screenshot(page, {path:output+'/'+mode+'-home-light.png',fullPage:true});
     await page.getByRole('button',{name:'Strategies',exact:true}).click();
     const registration=page.getByText('Register a strategy',{exact:true});
     if(!await registration.evaluate(e=>e.parentElement.open))await registration.click();
@@ -37,20 +39,21 @@ for(const mode of ['desktop','iphone']){
     for(const name of ['Home','Strategies','Activity','Settings']){
       await page.locator('nav').getByRole('button',{name,exact:true}).click();
       await expect(page.locator('#page-title')).toHaveText(name);await fit();
-      await page.screenshot({path:output+'/'+mode+'-'+name.toLowerCase()+'.png',fullPage:true});
+      await screenshot(page, {path:output+'/'+mode+'-'+name.toLowerCase()+'.png',fullPage:true});
     }
     await page.locator('#logout').click();
     await expect(page.locator('#workspace')).toBeHidden();
-    expect(errors).toEqual([]);expect(await page.evaluate(()=>window.cspViolations||[])).toEqual([]);
+    expect(errors).toEqual([]);
+    if (!capture) expect(await page.evaluate(()=>window.cspViolations||[])).toEqual([]);
     results.push({mode,status:'passed'});
   }catch(error){
     results.push({mode,status:'failed',error:String(error)});
-    await page.screenshot({path:output+'/'+mode+'-failure.png',fullPage:true}).catch(()=>{});
+    await screenshot(page, {path:output+'/'+mode+'-failure.png',fullPage:true}).catch(()=>{});
     throw error;
   }finally{
-    writeFileSync(output+'/results.json',JSON.stringify(results,null,2));
+    writeFileSync(output+(capture?'/screenshots-results.json':'/results.json'),JSON.stringify(results,null,2));
     await browser.close();
   }
 }
-writeFileSync(output+'/results.json',JSON.stringify(results,null,2));
+writeFileSync(output+(capture?'/screenshots-results.json':'/results.json'),JSON.stringify(results,null,2));
 console.log(results);

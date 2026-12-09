@@ -12,8 +12,12 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
-for suite in core-browser terminal-browser dashboard; do
-  RELAY_NO_AUTOAPP=1 "$python_bin" -m quant_engine.tests.browser.serve_backtesting > "outputs/core-relay-verification/${suite}-server.log" 2>&1 &
+# WebKit screenshots inject an inline animation-sync style. Run CSP assertions
+# without screenshots first, then repeat on fresh state solely to capture images.
+for run in core-browser:0 core-browser:1 terminal-browser:0 terminal-browser:1 dashboard:1; do
+  suite="${run%:*}"
+  capture="${run##*:}"
+  RELAY_NO_AUTOAPP=1 "$python_bin" -m quant_engine.tests.browser.serve_backtesting > "outputs/core-relay-verification/${suite}-${capture}-server.log" 2>&1 &
   server_pid=$!
   # Refuse to accidentally test a pre-existing listener when our server failed to bind.
   "$python_bin" - "$server_pid" <<'PY'
@@ -35,6 +39,6 @@ for _ in range(60):
 else:
     raise SystemExit('Disposable test server did not start')
 PY
-  node "quant_engine/tests/browser/${suite}.mjs" 2>&1 | tee "outputs/core-relay-verification/${suite}.log"
+  QE_CAPTURE_SCREENSHOTS="$capture" node "quant_engine/tests/browser/${suite}.mjs" 2>&1 | tee "outputs/core-relay-verification/${suite}-${capture}.log"
   cleanup
 done

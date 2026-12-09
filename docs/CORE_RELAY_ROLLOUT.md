@@ -41,6 +41,10 @@ For local execution on a machine with the required browser binaries:
 bash quant_engine/tests/browser/run-browser-verification.sh
 ```
 
+The strict CSP pass runs without screenshots. A separate pass on fresh disposable state
+captures images: WebKit screenshot preparation injects an inline `body {}` style,
+which correctly trips the application CSP. CSP is not weakened or bypassed.
+
 Rendered results are pending until the workflow actually completes. Workflow preparation,
 syntax checks and DOM tests alone are not a browser pass.
 
