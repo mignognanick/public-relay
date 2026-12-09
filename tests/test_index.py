@@ -1089,6 +1089,51 @@ def test_settings_defaults_overrides_and_live_gate():
         relay.Settings.from_env({"STRATEGY_OVERRIDES": '{"bad name": {"max_qty": 1}}'})
 
 
+@pytest.mark.parametrize("key", [
+    "MAX_PREMIUM", "MAX_DAILY_OPENS", "LIVE_MAX_PREMIUM", "LIVE_MAX_DAILY_OPENS",
+])
+@pytest.mark.parametrize("bad", [
+    "NaN", "nan", "sNaN", "Infinity", "-Infinity", "inf", "-inf", "0", "0.00", "-1", "-0.01", "abc",
+])
+def test_positive_decimal_limits_fail_closed(key, bad):
+    with pytest.raises(ValueError, match=key):
+        relay.Settings.from_env({key: bad})
+
+
+@pytest.mark.parametrize("key", [
+    "DELTA_BAND_MIN", "DELTA_BAND_MAX", "ITM_POINTS", "TP_PERCENT", "TP_FRACTION", "STOP_LOSS_PERCENT",
+])
+@pytest.mark.parametrize("bad", ["NaN", "sNaN", "Infinity", "-Infinity", "abc"])
+def test_decimal_guardrails_reject_non_finite_and_non_numeric(key, bad):
+    with pytest.raises(ValueError, match=key):
+        relay.Settings.from_env({key: bad})
+
+
+@pytest.mark.parametrize("key", [
+    "MAX_QTY", "MAX_ORDERS_PER_DAY", "MAX_EXIT_ORDERS_PER_DAY", "LIVE_MAX_ORDERS_PER_DAY",
+])
+@pytest.mark.parametrize("bad", ["0", "-1", "1.5", "NaN", "Infinity", "abc"])
+def test_positive_int_guardrails_fail_closed(key, bad):
+    with pytest.raises(ValueError, match=key):
+        relay.Settings.from_env({key: bad})
+
+
+@pytest.mark.parametrize("bad", ["-1", "31", "1.5", "NaN", "Infinity", "abc"])
+def test_expiry_days_rejects_bad_values(bad):
+    with pytest.raises(ValueError, match="EXPIRY_DAYS"):
+        relay.Settings.from_env({"EXPIRY_DAYS": bad})
+
+
+def test_zero_remains_valid_where_documented():
+    s = relay.Settings.from_env({
+        "EXPIRY_DAYS": "0", "ITM_POINTS": "0", "TP_PERCENT": "0", "TP_FRACTION": "0",
+        "DELTA_BAND_MIN": "0", "STOP_LOSS_PERCENT": "",
+    })
+    assert s.expiry_days == 0 and s.itm_points == Decimal("0")
+    assert s.tp_percent == Decimal("0") and s.tp_fraction == Decimal("0")
+    assert s.delta_band_min == Decimal("0") and s.stop_loss_percent is None
+
+
 def test_health_lists_tunables(tmp_path):
     c, _ = make(tmp_path, DELTA_BAND_MIN="0.42", TP_PERCENT="15", EXPIRY_DAYS="3")
     settings = c.get("/health").json()["settings"]

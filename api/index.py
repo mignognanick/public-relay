@@ -100,15 +100,38 @@ def _env_text(env: dict, key: str) -> str:
 
 def _env_int(env: dict, key: str, default: int, lo: int, hi: int) -> int:
     text = _env_text(env, key)
-    value = default if text == "" else int(text)
+    if text == "":
+        value = default
+    else:
+        try:
+            value = int(text)
+        except ValueError as exc:
+            raise ValueError(f"{key} must be an integer between {lo} and {hi}") from exc
     if value < lo or value > hi:
         raise ValueError(f"{key} must be between {lo} and {hi}")
     return value
 
 
+def _parse_finite_decimal(text: str, key: str) -> Decimal:
+    try:
+        value = Decimal(text)
+    except InvalidOperation as exc:
+        raise ValueError(f"{key} must be a finite number") from exc
+    if not value.is_finite():
+        raise ValueError(f"{key} must be a finite number")
+    return value
+
+
 def _env_decimal(env: dict, key: str, default: str) -> Decimal:
     text = _env_text(env, key)
-    return Decimal(default if text == "" else text)
+    return _parse_finite_decimal(default if text == "" else text, key)
+
+
+def _env_positive_decimal(env: dict, key: str, default: str) -> Decimal:
+    value = _env_decimal(env, key, default)
+    if value <= 0:
+        raise ValueError(f"{key} must be greater than 0")
+    return value
 
 
 def _env_bool(env: dict, key: str, default: bool) -> bool:
@@ -138,7 +161,7 @@ def _env_stop_percent(env: dict, key: str) -> Optional[Decimal]:
     text = _env_text(env, key)
     if text == "":
         return None
-    value = Decimal(text)
+    value = _parse_finite_decimal(text, key)
     if value <= 0 or value >= 100:
         raise ValueError(f"{key} must be between 0 and 100, or empty to disable")
     return value
@@ -582,9 +605,9 @@ class Settings:
             mode=mode,
             account_id=e.get("PUBLIC_ACCOUNT_ID", "").strip(),
             max_qty=_env_int(e, "MAX_QTY", 1, 1, 100),
-            max_premium=_env_decimal(e, "MAX_PREMIUM", "5.00"),
+            max_premium=_env_positive_decimal(e, "MAX_PREMIUM", "5.00"),
             max_orders_per_day=_env_int(e, "MAX_ORDERS_PER_DAY", 3, 1, 1000),
-            max_daily_opens=_env_decimal(e, "MAX_DAILY_OPENS", "1500"),
+            max_daily_opens=_env_positive_decimal(e, "MAX_DAILY_OPENS", "1500"),
             allowlist=_allowlist(e),
             supabase_url=e.get("SUPABASE_URL", "").rstrip("/"),
             supabase_key=e.get("SUPABASE_SERVICE_KEY", ""),
