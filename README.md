@@ -35,7 +35,7 @@ git clone https://github.com/mignognanick/public-relay.git
 cd public-relay
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt -r requirements-dev.txt uvicorn
+pip install -r requirements.txt -r requirements-dev.txt
 
 # Run all 311 unit/integration tests (Public.com, Alpaca, and Supabase are mocked)
 python3 -m pytest -q tests research/tests quant_engine/tests
@@ -60,8 +60,7 @@ For a step-by-step walkthrough including a full mocked open/duplicate/flatten cy
 
 ## Requirements
 
-- **Python 3.12** (standard library + `fastapi==0.146.0`, `httpx==0.28.1` in `requirements.txt`; `pytest==9.1.1` in `requirements-dev.txt`).
-- **`uvicorn`** (or another ASGI server) for running locally — not listed in `requirements.txt` because Vercel supplies the ASGI runtime.
+- **Python 3.12** (standard library + `fastapi==0.146.0`, `httpx==0.28.1` in `requirements.txt`; `pytest==9.1.1` and `uvicorn==0.56.0` in `requirements-dev.txt` for local serving and tests).
 - **Supabase Postgres** project with `supabase/migrations/0001_relay_state.sql` through `0007_relay_jobs.sql` applied in order (fails closed with `503` if unconfigured or unreachable).
 - **Public.com API** secret (`PUBLIC_SECRET`) for option chains, greeks, quotes, preflight, and live `PremarketES` orders.
 - **Alpaca Paper account** (`ALPACA_KEY_ID`, `ALPACA_SECRET_KEY`) for `MODE=PAPER` and for non-live strategies when `MODE=LIVE`.
@@ -71,7 +70,7 @@ For a step-by-step walkthrough including a full mocked open/duplicate/flatten cy
 
 ## Configuration
 
-All relay settings are read from environment variables **once at process start** (`Settings.from_env` in `api/index.py`). Changing a variable requires restarting the local server or redeploying on Vercel. Start from [`.env.example`](.env.example) and never commit real credentials.
+All relay settings are read from environment variables **once at process start** (`Settings.from_env` in `api/index.py`). Changing a variable requires restarting the local server or redeploying on Vercel. Start from [`.env.example`](.env.example) and never commit real credentials. The tables below list code defaults and placeholders only; deployment-specific values are kept in a private runbook.
 
 ### Core secrets & external services
 
@@ -285,4 +284,4 @@ Set `"strategy"` to `"FlowVWAP"`, `"PremarketES"`, `"PremarketES_MU"`, or `"QQQ_
 | `502 upstream error: RuntimeError` | `PUBLIC_SECRET` is unset (or Public.com token/account lookup failed) | Set `PUBLIC_SECRET` and verify `GET /health` reports `"public_configured": true`. |
 | `MODE=LIVE` still reports `"mode": "PREFLIGHT"` in `/health` | `LIVE_CONFIRM` missing or not exact | Both `MODE=LIVE` and `LIVE_CONFIRM=I_UNDERSTAND` are required. |
 | Startup `ValueError` on boot | Invalid env var range, non-paper `ALPACA_BASE_URL`, missing Alpaca key/secret in `PAPER`, or `LIVE_MAX_*` above hard ceiling | Check stderr / Vercel build logs; `ALPACA_BASE_URL` must be `https://paper-api.alpaca.markets` and `LIVE_MAX_*` cannot exceed the checked-in ceilings. |
-| `No module named uvicorn` locally | `requirements.txt` only includes `fastapi` and `httpx` | Install `uvicorn` in your local virtualenv (`pip install uvicorn`). |
+| `No module named uvicorn` locally | Only runtime dependencies (`requirements.txt`) were installed | Install dev dependencies (`pip install -r requirements-dev.txt`). |

@@ -25,12 +25,12 @@ git clone https://github.com/mignognanick/public-relay.git
 cd public-relay
 ```
 
-Create a virtual environment and install runtime + dev dependencies. Because Vercel supplies the ASGI server in production, `requirements.txt` contains only `fastapi` and `httpx` — install `uvicorn` as well to run the server locally:
+Create a virtual environment and install runtime and dev dependencies (`requirements.txt` contains only `fastapi` and `httpx` because Vercel provides the ASGI runtime; `requirements-dev.txt` adds `pytest` and `uvicorn` for local development and tests):
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt -r requirements-dev.txt uvicorn
+pip install -r requirements.txt -r requirements-dev.txt
 ```
 
 > **Debian/Ubuntu note:** If `python3 -m venv .venv` prints `ensurepip is not available`, install `python3.12-venv` first (`sudo apt install python3.12-venv`) or install into your user site packages.
