@@ -119,9 +119,10 @@ function drawChart(result) {
   chartInstance = lc.createChart(container, {
     autoSize: true,
     layout: {
+      // The dialog provides attribution; the built-in logo injects CSP-blocked CSS.
+      attributionLogo: false,
       background: { color: color("--panel") },
       textColor: color("--muted"),
-      attributionLogo: true,
     },
     grid: {
       vertLines: { color: color("--border") },

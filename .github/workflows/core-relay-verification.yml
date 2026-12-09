@@ -1,0 +1,67 @@
+name: Core relay verification
+on:
+  push:
+    branches: [dev/core-relay-verification]
+  pull_request:
+    branches: [dev/quant-engine]
+    paths:
+      - '.github/workflows/core-relay-verification.yml'
+      - 'api/**'
+      - 'quant_engine/**'
+      - 'research/**'
+      - 'tests/**'
+      - 'supabase/migrations/**'
+      - 'requirements*.txt'
+permissions:
+  contents: read
+concurrency:
+  group: core-relay-verification-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      RELAY_NO_AUTOAPP: '1'
+      QE_CORE_PAPER_ENABLED: 'false'
+      QE_PAPER_ENABLED: 'false'
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Install pinned test dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -r requirements-dashboard.txt -r requirements-dev.txt
+          npm ci --prefix quant_engine/tests/browser
+      - name: Python and database regressions
+        run: |
+          mkdir -p outputs/core-relay-verification
+          .venv/bin/python -m pytest -q tests research/tests quant_engine/tests --junitxml=outputs/core-relay-verification/python.xml
+          node quant_engine/tests/browser/migration.mjs
+      - name: DOM integration against disposable FastAPI
+        run: |
+          for suite in core terminal paper shadow research-queue alpha backtesting; do
+            node --import ./quant_engine/tests/browser/api-bridge.mjs "quant_engine/tests/browser/${suite}-dom.mjs"
+          done
+      - name: Install test browsers
+        run: node quant_engine/tests/browser/node_modules/playwright/cli.js install --with-deps chromium webkit
+      - name: Desktop and iPhone browser verification
+        run: bash quant_engine/tests/browser/run-browser-verification.sh
+      - name: Retain screenshots and diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: core-relay-verification
+          path: |
+            outputs/core-relay-verification/
+            outputs/terminal-verification/
+            outputs/dashboard-verification/
+          retention-days: 14
