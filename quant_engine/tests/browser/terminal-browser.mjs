@@ -103,6 +103,8 @@ for (const mode of ["desktop", "iphone"]) {
       .click();
     await expect(page.locator("#chart-kind")).toContainText("SIMULATED");
     await expect(page.locator("#chart-canvas canvas").first()).toBeVisible();
+    await expect(page.locator('#chart-dialog a[href="https://www.tradingview.com/"]')).toBeVisible();
+    await expect(page.locator('#chart-dialog a[href="/static/vendor/NOTICE-lightweight-charts"]')).toBeVisible();
     await page.getByRole("button", { name: "Start", exact: true }).click();
     await expect(page.locator("#chart-asof")).toContainText(
       "2024-02-05T09:35:00",
