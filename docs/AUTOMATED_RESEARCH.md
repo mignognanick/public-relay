@@ -54,7 +54,7 @@ Jobs, claims, plans and terminal results are immutable owner-scoped records. Eac
 
 A process claim lasts five minutes. Another worker can reclaim an unfinished job after expiry, for at most three processing attempts. Recovery calls the shared existing backtest execution with the same request ID and frozen inputs, so it preserves one recorded trial rather than counting a retry as a new parameter trial. Computation can repeat after a lease expires; this is not an exactly-once CPU execution guarantee. Immutable result IDs and atomic configuration/result commits prevent duplicate lifecycle completion. Existing manual `/api/research/runs` still rejects incomplete trials rather than silently restarting them.
 
-A completed AI interpretation and its usage receipt are saved before data preparation, so recovery can reuse them. An interrupted or uncertain AI request is not charged again automatically. A model timeout/refusal, missing data or unsupported input creates a blocked job; after correcting setup, submit a new job. Unexpected process/storage interruption retains a recoverable claim. Authentication/network failures stop the CLI with a sanitized message; restart with a valid development session after correcting the issue. There is no unattended password refresh or cancellation API in this milestone.
+A completed AI interpretation and its usage receipt are saved before data preparation, so recovery can reuse them. An interrupted or uncertain AI request is not charged again automatically. A model timeout/refusal, missing data or unsupported input creates a blocked job; after correcting setup, submit a new job. Unexpected process/storage interruption retains a recoverable claim. Authentication/network failures stop the CLI with a sanitized message; queued jobs remain saved and can recover after their lease expires. Prefer Supabase refresh-token renewal (below) so the worker can keep a valid development owner session unattended; static `QE_RESEARCH_TOKEN` alone still works for short local runs. There is no cancellation API in this milestone.
 
 Research stage updates reread the latest configuration and use optimistic version checks, retaining unrelated manual changes. A manually archived or paper-approved strategy is not overwritten. Completed results remain available independently of whether a lifecycle update was applied. The queue is research evidence, not execution authorization.
 
@@ -65,7 +65,9 @@ Research stage updates reread the latest configuration and use optimistic versio
 3. For Supabase, apply `supabase/migrations/20261129203534_automated_research_queue.sql` after the shadow and recommendation migrations, apply `supabase/migrations/20261130050000_alpha_center_schema_alignment.sql` after `20261126230000_quant_alpha_research.sql` for Alpha Center persistence, and apply `supabase/migrations/20261130180000_cio_daily_attempts.sql` for configurable AI CIO daily attempt tracking. SQLite creates its existing ledgers automatically and needs no new schema migration.
 4. For automatic data import, put **paper-account** `ALPACA_PAPER_KEY_ID` and `ALPACA_PAPER_SECRET_KEY` in the development host's secret manager. No paid-feed fallback or subscription purchase occurs. Without keys, use an owned historical dataset; missing data produces a visible blocked job. An explicit synthetic dataset is available under collapsed advanced options for interface testing only.
 5. Start the development dashboard with the existing dependencies. Python 3.12 is the target; no new runtime package is required.
-6. Start the research worker in a separate terminal on the development machine or a separately managed worker host:
+6. Start the research worker in a separate terminal on the development machine or a separately managed worker host.
+
+**Static token (local / short runs):**
 
 ```sh
 # Only when QE_LOCAL_TOKEN is already privately exported for local development:
@@ -74,7 +76,31 @@ python -m quant_engine.research_queue.worker \
   --base-url http://127.0.0.1:8765
 ```
 
-Use `--once` for a single queue check. For a remote development dashboard, use HTTPS and a registered development owner's session access token in `QE_RESEARCH_TOKEN`. Never use a broker, publishable or service-role key as the worker token. Session expiry requires reauthentication. The worker polls every 15 seconds and never requests a job that wasn't already explicitly submitted. It uses the existing owner's scope; a separately restricted machine identity remains future work.
+**Unattended renewal (development Supabase, recommended for hosted dashboard):** seed a rotated refresh token once on the worker host. Use a dedicated private directory so this file never shares the paper worker's single-use refresh token:
+
+```sh
+export QE_SUPABASE_URL='https://YOUR-DEV-PROJECT.supabase.co'
+export QE_SUPABASE_PUBLISHABLE_KEY='YOUR-DEV-PUBLISHABLE-KEY'
+python -m quant_engine.research_queue.worker seed-token --directory var/research-queue
+```
+
+The command prompts for the development owner email and password (password is hidden via `getpass`), authenticates once against the development Supabase project, and writes `var/research-queue/refresh_token` atomically with mode `0600`. No token is printed. Then start the worker with the same Supabase URL/publishable key and directory (you do not need `QE_RESEARCH_TOKEN` once the persisted refresh token exists):
+
+```sh
+python -m quant_engine.research_queue.worker \
+  --base-url https://your-dev-dashboard.example.com \
+  --directory var/research-queue
+```
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `QE_SUPABASE_URL` | When renewing | HTTPS development Supabase project origin |
+| `QE_SUPABASE_PUBLISHABLE_KEY` | When renewing | Development publishable/anon key (**never** a service-role key) |
+| `QE_RESEARCH_REFRESH_TOKEN` | Optional seed | Initial refresh token; ignored once `<directory>/refresh_token` exists |
+| `QE_RESEARCH_TOKEN` | Static mode only | Owner access token; optional when renewal is configured |
+| `QE_RESEARCH_OWNER_EMAIL` / `QE_RESEARCH_OWNER_PASSWORD` | Optional fallback | Used only if refresh fails and both are set |
+
+Renewal mirrors the paper worker: proactive refresh before JWT `exp`, one refresh-and-retry on HTTP 401, atomic `0600` persistence, same-owner pinning, sanitized logging, and fail-closed stop (no unauthenticated poll). Paper and research workers must use separate `--directory` values so they never rotate the same refresh-token file. Never use a broker, publishable or service-role key as the worker Bearer token. The worker polls every 15 seconds, never requests a job that wasn't already explicitly submitted, and keeps the existing owner's scope so queued research jobs remain visible. Use `--once` for a single queue check.
 
 Do not run the polling loop inside a short-lived Vercel function. The worker calls a synchronous bounded job endpoint; a deployment's function timeout can interrupt execution, so verify job duration and recovery on an isolated preview before relying on hosted processing. No production settings or hosting purchases were made. Existing Git integration may create its normal branch preview; it is not evidence that the separate dashboard entrypoint or development migrations are configured there.
 
