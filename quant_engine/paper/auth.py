@@ -282,7 +282,7 @@ class DashboardTokenProvider:
 
         if not self._access_token and not self._renewal_enabled:
             raise ValueError(
-                'Set QE_PAPER_TOKEN or Supabase renewal credentials (QE_PAPER_REFRESH_TOKEN)'
+                'Set a dashboard access token or Supabase renewal credentials'
             )
 
         self._supabase_url = ''
@@ -313,15 +313,19 @@ class DashboardTokenProvider:
         refresh_margin_seconds: int = DEFAULT_REFRESH_MARGIN_SECONDS,
         client: httpx.Client | None = None,
         clock: Callable[[], datetime] | None = None,
+        access_token_key: str = 'QE_PAPER_TOKEN',
+        refresh_token_key: str = 'QE_PAPER_REFRESH_TOKEN',
+        owner_email_key: str = 'QE_PAPER_OWNER_EMAIL',
+        owner_password_key: str = 'QE_PAPER_OWNER_PASSWORD',
     ) -> DashboardTokenProvider:
         source = os.environ if env is None else env
         return cls(
-            access_token=source.get('QE_PAPER_TOKEN', ''),
-            refresh_token=source.get('QE_PAPER_REFRESH_TOKEN', ''),
+            access_token=source.get(access_token_key, ''),
+            refresh_token=source.get(refresh_token_key, ''),
             supabase_url=source.get('QE_SUPABASE_URL', ''),
             publishable_key=source.get('QE_SUPABASE_PUBLISHABLE_KEY', ''),
-            owner_email=source.get('QE_PAPER_OWNER_EMAIL', ''),
-            owner_password=source.get('QE_PAPER_OWNER_PASSWORD', ''),
+            owner_email=source.get(owner_email_key, ''),
+            owner_password=source.get(owner_password_key, ''),
             expected_owner=expected_owner,
             storage_dir=storage_dir,
             refresh_margin_seconds=refresh_margin_seconds,

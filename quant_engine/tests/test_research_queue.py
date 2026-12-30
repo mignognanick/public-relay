@@ -17,6 +17,7 @@ from quant_engine.dashboard.app import create_app
 from quant_engine.dashboard.store import SQLiteStore, Conflict
 from quant_engine.research_queue.planner import rules, interpret
 from quant_engine.research_queue.service import QueueService, Idea, gates
+from quant_engine.paper.auth import DashboardTokenProvider
 from quant_engine.research_queue.worker import run as worker_run
 from quant_engine.shadow.cio import CioBudgetStore
 
@@ -494,13 +495,15 @@ def test_worker_https_auth_and_no_orders():
     def handle(r):
         calls.append(r)
         assert r.url.path == "/api/research-queue/process-next"
+        assert r.headers["authorization"] == "Bearer " + TOKEN
         return httpx.Response(200, json={"status": "idle"})
 
     http = httpx.Client(transport=httpx.MockTransport(handle))
-    assert worker_run("http://127.0.0.1:8765", TOKEN, True, http)["status"] == "idle"
+    provider = DashboardTokenProvider(access_token=TOKEN)
+    assert worker_run("http://127.0.0.1:8765", provider, True, http)["status"] == "idle"
     assert len(calls) == 1
     with pytest.raises(ValueError):
-        worker_run("http://example.com", TOKEN, True, http)
+        worker_run("http://example.com", provider, True, http)
 
 
 def test_retry_limit_and_archive_preservation(setup, monkeypatch):
