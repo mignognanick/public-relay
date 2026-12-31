@@ -3,6 +3,7 @@ from decimal import Decimal
 import pytest
 
 from quant_engine.risk import RiskConfig
+from quant_engine.risk.config import ENV_KEYS
 
 
 def test_defaults_are_the_v1_paper_limits():
@@ -32,8 +33,36 @@ def test_env_overrides_and_blank_keeps_default():
     assert config.kill_switch_on_weekly_breach is False
 
 
-def test_from_env_with_no_mapping_uses_defaults():
+def test_from_env_with_no_mapping_uses_defaults(monkeypatch):
+    for key in ENV_KEYS.values():
+        monkeypatch.delenv(key, raising=False)
+    assert RiskConfig.from_env() == RiskConfig()
     assert RiskConfig.from_env(None) == RiskConfig()
+
+
+def test_from_env_none_reads_os_environ(monkeypatch):
+    for key in ENV_KEYS.values():
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("RISK_MAX_TRADE_RISK_PCT", "0.10")
+    monkeypatch.setenv("RISK_DAILY_LOSS_LIMIT_PCT", "0.50")
+    monkeypatch.setenv("RISK_MAX_SNAPSHOT_AGE_SECONDS", "45")
+    monkeypatch.setenv("RISK_KILL_SWITCH_ON_WEEKLY_BREACH", "false")
+
+    for config in (RiskConfig.from_env(), RiskConfig.from_env(None)):
+        assert config.max_trade_risk_pct == Decimal("0.10")
+        assert config.daily_loss_limit_pct == Decimal("0.50")
+        assert config.max_snapshot_age_seconds == 45
+        assert config.kill_switch_on_weekly_breach is False
+
+    assert RiskConfig.from_env({}) == RiskConfig()
+
+
+def test_from_env_none_refuses_bad_os_environ(monkeypatch):
+    for key in ENV_KEYS.values():
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("RISK_MAX_TRADE_RISK_PCT", "NaN")
+    with pytest.raises(ValueError):
+        RiskConfig.from_env()
 
 
 @pytest.mark.parametrize("value", ["0", "-0.1", "101", "abc", "NaN", "Infinity", True, None])

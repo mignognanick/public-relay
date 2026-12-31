@@ -1,6 +1,7 @@
 """Risk limits. Every percentage is a percent of account equity: 0.25 means 0.25%, not 25%."""
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping, Optional
@@ -102,7 +103,7 @@ class RiskConfig:
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, Any]] = None) -> "RiskConfig":
         """Blank or missing variables keep the defaults. A bad value refuses to start."""
-        source: Mapping[str, Any] = {} if env is None else env
+        source: Mapping[str, Any] = os.environ if env is None else env
         values: dict[str, Any] = {}
         for name, key in ENV_KEYS.items():
             raw = source.get(key)
