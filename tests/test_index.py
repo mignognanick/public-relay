@@ -322,8 +322,20 @@ class FakeAlpaca:
                 if call.method == "POST" and call.url.path == "/v2/orders"]
 
 
+class FakeRoutine:
+    """httpx stand-in for the OptionCookie routine webhook; records every call."""
+
+    def __init__(self, status=200):
+        self.calls = []
+        self.status = status
+
+    def __call__(self, req: httpx.Request) -> httpx.Response:
+        self.calls.append(req)
+        return httpx.Response(self.status, json={"ok": True})
+
+
 def make(tmp_path, mode="PREFLIGHT", confirm="", clock=lambda: OPEN_TIME, sb=None, public=None,
-         alpaca=None, **over):
+         alpaca=None, routine=None, **over):
     env = {"PUBLIC_SECRET": SECRET, "WEBHOOK_PASSPHRASE": PASS, "MODE": mode, "LIVE_CONFIRM": confirm,
            "ALLOWLIST": "AAPL,SPY", "SUPABASE_URL": "https://x.supabase.co", "SUPABASE_SERVICE_KEY": "svc-key", **over}
     fake = public or FakePublic()
@@ -340,12 +352,15 @@ def make(tmp_path, mode="PREFLIGHT", confirm="", clock=lambda: OPEN_TIME, sb=Non
         env.setdefault("ALPACA_SECRET_KEY", "alpaca-secret")
         alpaca = alpaca if alpaca is not None else FakeAlpaca()
         alpaca_transport = httpx.MockTransport(alpaca)
+    routine_transport = httpx.MockTransport(routine) if routine is not None else None
     a = relay.create_app(relay.Settings.from_env(env), transport=httpx.MockTransport(fake),
                          store_transport=httpx.MockTransport(sb), clock=clock,
-                         alpaca_transport=alpaca_transport, sleeper=_no_sleep)
+                         alpaca_transport=alpaca_transport, sleeper=_no_sleep,
+                         routine_transport=routine_transport)
     c = TestClient(a)
     c.sb = sb
     c.alpaca = alpaca
+    c.routine = routine
     return c, fake
 
 
@@ -2318,3 +2333,90 @@ def test_async_preflight_failure_is_kept_and_not_run_again(tmp_path):
     assert job["status"] == "error" and job["attempts"] == 1 and job["http_status"] == 502
     assert job["result"]["stage"] == "preflight" and job["result"].get("duplicate") is not True
     assert sum(1 for path in fake.paths() if path.endswith("/preflight/single-leg")) == 1
+
+
+ROUTINE_URL = "https://routine.example/hook"
+ROUTINE_SECRET = "routine-secret-xyz"
+
+
+def option_cookie(**kw):
+    base = {"passphrase": PASS, "strategy": "OptionCookie", "signal": "VAH Bullish Rejection",
+            "direction": "bullish", "ticker": "SPY", "timeframe": "5", "price": "580.25",
+            "time": "2026-10-19T14:00:00Z"}
+    base.update(kw)
+    return base
+
+
+def _routine_env(**over):
+    return {"ROBIN_ROUTINE_WEBHOOK_URL": ROUTINE_URL, "ROBIN_ROUTINE_WEBHOOK_SECRET": ROUTINE_SECRET, **over}
+
+
+def test_option_cookie_forwards_without_passphrase(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="relay")
+    routine = FakeRoutine()
+    c, fake = make(tmp_path, routine=routine, **_routine_env())
+    r = c.post("/webhook", json=option_cookie())
+    assert r.status_code == 200, r.text
+    assert r.json() == {"ok": True, "forwarded": True, "order_placed": False}
+    assert len(routine.calls) == 1
+    sent = routine.calls[0]
+    assert str(sent.url) == ROUTINE_URL
+    assert sent.headers["Authorization"] == f"Bearer {ROUTINE_SECRET}"
+    body = json.loads(sent.content)
+    assert body == {"signal": "VAH Bullish Rejection", "direction": "bullish", "ticker": "SPY",
+                    "timeframe": "5", "price": "580.25", "time": "2026-10-19T14:00:00Z"}
+    assert "passphrase" not in body and PASS not in sent.content.decode()
+    assert fake.calls == []
+    assert c.sb.alerts == {} and c.sb.positions == {} and c.sb.counters == {} and c.sb.picks == []
+    blob = r.text + caplog.text
+    assert PASS not in blob and ROUTINE_SECRET not in blob and SECRET not in blob
+
+    dedicated = c.post("/option-cookie", json=option_cookie(direction="bearish",
+                                                            signal="VAH Bearish Rejection"))
+    assert dedicated.status_code == 200 and dedicated.json()["forwarded"] is True
+    assert json.loads(routine.calls[1].content)["direction"] == "bearish"
+    assert fake.calls == []
+
+
+def test_option_cookie_bad_passphrase_does_not_forward(tmp_path):
+    routine = FakeRoutine()
+    c, fake = make(tmp_path, routine=routine, **_routine_env())
+    r = c.post("/webhook", json=option_cookie(passphrase="wrong"))
+    assert r.status_code == 401
+    assert c.post("/option-cookie", json=option_cookie(passphrase="wrong")).status_code == 401
+    assert routine.calls == [] and fake.calls == []
+    assert c.sb.alerts == {} and c.sb.positions == {} and c.sb.counters == {}
+
+
+def test_option_cookie_missing_env_skips_forward(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="relay")
+    routine = FakeRoutine()
+    c, fake = make(tmp_path, routine=routine)
+    r = c.post("/webhook", json=option_cookie())
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] is True and r.json()["forwarded"] is False
+    assert r.json()["order_placed"] is False
+    assert routine.calls == [] and fake.calls == []
+    assert "ROBIN_ROUTINE_WEBHOOK_URL or ROBIN_ROUTINE_WEBHOOK_SECRET missing" in caplog.text
+    assert c.sb.alerts == {} and c.sb.counters == {}
+
+
+def test_option_cookie_leaves_existing_strategies_alone(tmp_path):
+    routine = FakeRoutine()
+    c, fake = make(tmp_path, routine=routine, **_routine_env())
+    r = c.post("/webhook", json=alert())
+    assert r.status_code == 200, r.text
+    assert r.json()["order_placed"] is False and r.json()["mode"] == "PREFLIGHT"
+    assert "forwarded" not in r.json()
+    assert routine.calls == []
+    assert fake.calls
+    assert c.sb.alerts["a1"]["status"] == "ACCEPTED"
+
+
+def test_option_cookie_async_does_not_queue(tmp_path):
+    routine = FakeRoutine()
+    c, fake = make(tmp_path, routine=routine, WEBHOOK_ASYNC="true", **_routine_env())
+    r = c.post("/webhook", json=option_cookie())
+    assert r.status_code == 200 and r.json()["forwarded"] is True
+    assert c.sb.jobs == {} and fake.calls == []
+    assert len(routine.calls) == 1

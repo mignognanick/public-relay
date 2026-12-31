@@ -23,6 +23,11 @@ take-profit, and optional stop there. A live PremarketES entry is a DAY limit af
 WEBHOOK_ASYNC defaults off. While it is off, /webhook behaves as before and the live
 book is unchanged. Nick turns it on only after applying migration 0007. Then /webhook
 stores the alert and returns, and the order runs from that job.
+
+OptionCookie alerts (strategy OptionCookie, or POST /option-cookie) are forward-only.
+They never select a contract, place an order, or write trade state. A valid passphrase
+POSTs the signal fields to ROBIN_ROUTINE_WEBHOOK_URL with a Bearer token. Missing
+forward env vars skip the POST and still return 2xx.
 """
 from __future__ import annotations
 
@@ -89,7 +94,10 @@ DELTA_HI = Decimal("0.60")
 LimitFallback = Literal["ask", "bid", "reject"]
 REDACT_KEYS = {"passphrase", "secret", "authorization", "accesstoken", "access_token",
                "public_secret", "webhook_passphrase", "apikey", "supabase_service_key",
-               "alpaca_key_id", "alpaca_secret_key", "apca-api-key-id", "apca-api-secret-key"}
+               "alpaca_key_id", "alpaca_secret_key", "apca-api-key-id", "apca-api-secret-key",
+               "robin_routine_webhook_secret"}
+OPTION_COOKIE_STRATEGY = "OptionCookie"
+OPTION_COOKIE_TIMEOUT_S = 3.0
 
 
 # --------------------------------------------------------------------------- config
@@ -449,6 +457,9 @@ class Settings:
     close_limit_at_bid: bool = False
     # Off until migration 0007 is applied. On: /webhook acks after the insert.
     webhook_async: bool = False
+    # Forward-only OptionCookie path. Empty skips the POST; the alert still returns 2xx.
+    robin_routine_webhook_url: str = ""
+    robin_routine_webhook_secret: str = ""
 
     def overridable_view(self) -> dict[str, Any]:
         """Effective selection and exit fields a strategy profile can replace. No secrets."""
@@ -519,6 +530,8 @@ class Settings:
             "live_max_daily_opens": format(self.live_max_daily_opens, "f"),
             "live_account_configured": bool(self.account_id),
             "webhook_async": self.webhook_async,
+            "robin_routine_configured": bool(
+                self.robin_routine_webhook_url and self.robin_routine_webhook_secret),
         }
 
     def _validate_strategy_profiles(self) -> None:
@@ -611,6 +624,8 @@ class Settings:
             live_max_premium=_live_premium(e),
             live_max_daily_opens=_live_daily_opens(e),
             webhook_async=_env_bool(e, "WEBHOOK_ASYNC", False),
+            robin_routine_webhook_url=_env_text(e, "ROBIN_ROUTINE_WEBHOOK_URL"),
+            robin_routine_webhook_secret=_env_text(e, "ROBIN_ROUTINE_WEBHOOK_SECRET"),
         )
         settings._validate_strategy_profiles()
         return settings
@@ -3382,12 +3397,80 @@ async def _paper_flow_exit(report: dict, row: dict, alpaca: AlpacaClient, store:
 
 
 # --------------------------------------------------------------------------- app
+def is_option_cookie_alert(payload: dict) -> bool:
+    raw = payload.get("strategy", "")
+    if isinstance(raw, dict):
+        raw = raw.get("name") or raw.get("id") or ""
+    return str(raw).strip() == OPTION_COOKIE_STRATEGY
+
+
+def option_cookie_forward_body(payload: dict) -> dict[str, Any]:
+    """Signal fields only. The passphrase and any other keys stay off the forward."""
+    signal = payload.get("signal")
+    if signal is None:
+        signal = payload.get("signal_name")
+    ticker = payload.get("ticker")
+    if ticker is None:
+        ticker = payload.get("symbol")
+    timeframe = payload.get("timeframe")
+    if timeframe is None:
+        timeframe = payload.get("interval")
+    price = payload.get("price")
+    if price is None:
+        price = payload.get("close")
+    if price is None:
+        price = payload.get("underlying_price")
+    when = payload.get("time")
+    if when is None:
+        when = payload.get("timenow")
+    return {
+        "signal": signal,
+        "direction": payload.get("direction"),
+        "ticker": ticker,
+        "timeframe": timeframe,
+        "price": price,
+        "time": when,
+    }
+
+
+async def forward_option_cookie(payload: dict, s: Settings,
+                                transport: Optional[httpx.AsyncBaseTransport] = None) -> bool:
+    url = s.robin_routine_webhook_url
+    secret = s.robin_routine_webhook_secret
+    if not url or not secret:
+        jlog("option_cookie_forward_skipped",
+             reason="ROBIN_ROUTINE_WEBHOOK_URL or ROBIN_ROUTINE_WEBHOOK_SECRET missing")
+        return False
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        jlog("option_cookie_forward_skipped", reason="ROBIN_ROUTINE_WEBHOOK_URL is not an http(s) URL")
+        return False
+    body = option_cookie_forward_body(payload)
+    try:
+        async with httpx.AsyncClient(timeout=OPTION_COOKIE_TIMEOUT_S, transport=transport) as http:
+            response = await http.post(
+                url, json=body,
+                headers={"Authorization": f"Bearer {secret}", "Content-Type": "application/json"})
+    except httpx.HTTPError as exc:
+        jlog("option_cookie_forward_failed", error=type(exc).__name__,
+             signal=body.get("signal"), direction=body.get("direction"), ticker=body.get("ticker"))
+        return False
+    if 200 <= response.status_code < 300:
+        jlog("option_cookie_forward_ok", status=response.status_code,
+             signal=body.get("signal"), direction=body.get("direction"), ticker=body.get("ticker"))
+        return True
+    jlog("option_cookie_forward_failed", status=response.status_code,
+         signal=body.get("signal"), direction=body.get("direction"), ticker=body.get("ticker"))
+    return False
+
+
 def create_app(settings: Optional[Settings] = None,
                transport: Optional[httpx.AsyncBaseTransport] = None,
                store_transport: Optional[httpx.AsyncBaseTransport] = None,
                clock: Callable[[], datetime] = lambda: datetime.now(ET),
                alpaca_transport: Optional[httpx.AsyncBaseTransport] = None,
-               sleeper: Optional[Callable[[float], Any]] = None) -> FastAPI:
+               sleeper: Optional[Callable[[float], Any]] = None,
+               routine_transport: Optional[httpx.AsyncBaseTransport] = None) -> FastAPI:
     s = settings or Settings.from_env()
     store = Store(s.supabase_url, s.supabase_key, store_transport)
     client = PublicClient(s, transport)
@@ -3416,6 +3499,8 @@ def create_app(settings: Optional[Settings] = None,
         body = {"ok": True, "mode": s.mode, "store_configured": store.configured,
                 "public_configured": bool(s.public_secret), "webhook_configured": bool(s.webhook_passphrase),
                 "alpaca_configured": bool(s.alpaca_key_id and s.alpaca_secret_key),
+                "robin_routine_configured": bool(
+                    s.robin_routine_webhook_url and s.robin_routine_webhook_secret),
                 "settings": s.public_view()}
         if s.mode == "PAPER" and alpaca is not None:
             try:
@@ -3838,6 +3923,10 @@ def create_app(settings: Optional[Settings] = None,
         if not s.webhook_passphrase or not hmac.compare_digest(pw.encode(), s.webhook_passphrase.encode()):
             return respond(401, {"ok": False, "error": "unauthorized"})
 
+        if is_option_cookie_alert(payload):
+            forwarded = await forward_option_cookie(payload, s, routine_transport)
+            return respond(200, {"ok": True, "forwarded": forwarded, "order_placed": False})
+
         alert_id = str(payload.get("alert_id", "")).strip()
         if not alert_id:
             return respond(422, {"ok": False, "error": "alert_id required"})
@@ -3847,6 +3936,22 @@ def create_app(settings: Optional[Settings] = None,
         if s.webhook_async:
             return await queue_alert(payload, alert_id, day, background_tasks)
         return await run_alert(payload, alert_id, day, now)
+
+    @app.post("/option-cookie")
+    async def option_cookie(request: Request):
+        # Same body passphrase as /webhook. Forward-only: no orders, picks, or trade state.
+        try:
+            payload = json.loads(await request.body())
+            if not isinstance(payload, dict):
+                raise ValueError
+        except ValueError:
+            return respond(400, {"ok": False, "error": "body must be a JSON object", "order_placed": False})
+        jlog("request", body=payload)
+        pw = str(payload.get("passphrase", ""))
+        if not s.webhook_passphrase or not hmac.compare_digest(pw.encode(), s.webhook_passphrase.encode()):
+            return respond(401, {"ok": False, "error": "unauthorized", "order_placed": False})
+        forwarded = await forward_option_cookie(payload, s, routine_transport)
+        return respond(200, {"ok": True, "forwarded": forwarded, "order_placed": False})
 
     @app.api_route("/jobs/drain", methods=["GET", "POST"])
     async def jobs_drain(request: Request):

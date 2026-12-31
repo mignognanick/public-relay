@@ -38,8 +38,8 @@ Quant Engine V1 work lives on `dev/quant-engine`. Start with `AGENTS.md`. The st
   is sent to `/order`, including when an entry itself is live. See the settings table.
 - Public token cached per warm instance, refreshed 2 min before expiry or on 401.
 - Tests: `pip install -r requirements.txt -r requirements-dev.txt && pytest -q tests` (Public + Supabase mocked).
-- Endpoints: `GET /health` (includes the non-secret `settings` block), `POST /webhook`, `POST /preflight`,
-  `GET` or `POST /jobs/drain` (bearer `CRON_SECRET`; runs queued alerts when `WEBHOOK_ASYNC` is on).
+- Endpoints: `GET /health` (includes the non-secret `settings` block), `POST /webhook`, `POST /option-cookie`,
+  `POST /preflight`, `GET` or `POST /jobs/drain` (bearer `CRON_SECRET`; runs queued alerts when `WEBHOOK_ASYNC` is on).
 
 Tunables are read from the environment when the instance starts. Changing one needs a restart (or a new
 Vercel deployment that already has the variable). This repo does not set them. `MODE` and `LIVE_CONFIRM`
@@ -81,6 +81,8 @@ are unchanged: LIVE still requires both `MODE=LIVE` and `LIVE_CONFIRM=I_UNDERSTA
 | `SUPABASE_SERVICE_KEY` | empty | Service-role key. Server only. |
 | `CRON_SECRET` | empty | Bearer token for `GET /keepalive` and `/jobs/drain`. |
 | `WEBHOOK_ASYNC` | `false` | When `true`, `/webhook` stores the alert on `relay_jobs` and returns `200` with `queued: true`. The order runs in a background task after that response, and again from `/jobs/drain` or `/keepalive` if that task dies. A duplicate `alert_id` does not run twice. Requires migration `0007`. Leave unset until Nick applies it. The live PremarketES order moves to after the HTTP response only when this is on. |
+| `ROBIN_ROUTINE_WEBHOOK_URL` | empty | Destination for OptionCookie alerts. Empty skips the forward. |
+| `ROBIN_ROUTINE_WEBHOOK_SECRET` | empty | Bearer token sent as `Authorization: Bearer …` on that forward. Empty skips the forward. |
 
 `/health` returns every tunable above except the secrets. `settings.strategies` is the effective per-strategy block (built-in profiles plus `STRATEGY_OVERRIDES`). A strategy that is not listed there uses the global `settings` values. `FlowVWAP`, `QQQ_EMA_VWAP`, `PremarketES`, and `PremarketES_MU` are listed. `settings.daily_caps` is `shared` for the paper and preflight books. `settings.live_strategies` and the `live_max_*` fields are the live ceiling, which is `PremarketES` only. `live_account_configured` is true when `PUBLIC_ACCOUNT_ID` is set. The account id itself is not returned.
 
@@ -345,6 +347,42 @@ QQQ_EMA_VWAP. The `strategy` value has to be exactly `QQQ_EMA_VWAP`. Any other n
   "prev_market_position": "{{strategy.prev_market_position}}",
   "strategy": "QQQ_EMA_VWAP",
   "alert_id": "{{ticker}}-{{strategy.order.id}}-{{timenow}}"
+}
+```
+
+## OptionCookie (forward only)
+
+`OptionCookie` is not a trading strategy. An alert with `"strategy": "OptionCookie"` on `POST /webhook`, or any JSON body on `POST /option-cookie`, uses the same passphrase check as other alerts and then POSTs the signal fields to `ROBIN_ROUTINE_WEBHOOK_URL`. The relay strips `passphrase`, adds `Authorization: Bearer $ROBIN_ROUTINE_WEBHOOK_SECRET`, and waits at most 3 seconds. It never selects a contract, places an order, or writes `processed_alerts`, `open_positions`, `daily_counters`, or `contract_picks`. If either env var is missing, the forward is skipped, a log line says so, and TradingView still gets 2xx. Set the two variables in the host secret manager. This repo does not set them.
+
+Chart SPY with the Option cookie PRO indicator. Create one alert per signal. Point the webhook at `/webhook` (or `/option-cookie`). Replace only the passphrase placeholder.
+
+VAH Bullish Rejection:
+
+```json
+{
+  "passphrase": "REPLACE_WITH_WEBHOOK_PASSPHRASE",
+  "strategy": "OptionCookie",
+  "signal": "VAH Bullish Rejection",
+  "direction": "bullish",
+  "ticker": "{{ticker}}",
+  "timeframe": "{{interval}}",
+  "price": "{{close}}",
+  "time": "{{timenow}}"
+}
+```
+
+VAH Bearish Rejection:
+
+```json
+{
+  "passphrase": "REPLACE_WITH_WEBHOOK_PASSPHRASE",
+  "strategy": "OptionCookie",
+  "signal": "VAH Bearish Rejection",
+  "direction": "bearish",
+  "ticker": "{{ticker}}",
+  "timeframe": "{{interval}}",
+  "price": "{{close}}",
+  "time": "{{timenow}}"
 }
 ```
 
